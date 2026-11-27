@@ -10,11 +10,43 @@ The main objective is to understand:
 - **When** do hospital visits occur?
 - **Why** do patients seek medical care?
 
+## 📊 Key Project Statistics
+
+The dataset covers a 7-year period (May 2010 – May 2017) and includes:
+
+- **132,607** patients
+- **1,263,669** hospital visits
+- **33,074** deceased patients
+
+These figures provide an overview of the dataset used in the healthcare analysis.
+
+**Data Source:** Synthea (Synthetic Healthcare Data)
+
+## 🔍 Project Highlights
+
+The analysis focuses on several key areas:
+
+- Patient demographics and characteristics
+- Hospital visit trends over time
+- Distribution of medical encounters
+- Reasons for hospital visits
+- Patient mortality analysis
+- Identification of patterns and anomalies
+- Data-driven insights and conclusions
+  
 ##  Live Dashboard
 
 🔗 [**Open Interactive Hospital Dashboard**](https://meryem-da.shinyapps.io/xestexana/)
 
 Explore the interactive dashboard to discover key insights and trends in hospital visits.
+
+## 📁 Project Files
+
+You can explore the project materials below:
+
+- 📄 [R Markdown Report](DA%20Yekun%20Layih%C9%99%20Maryam%20A%2028102026.Rmd)
+- 🌐 [HTML Report](DA%20Yekun%20Layih%C9%99%20Maryam%20A%2028102026.html)
+- 📊 [Final Presentation](Meryem%20Amirli%20DA202%20Yekun%20Layihe.pptx)
 
 ## 📂 Project Contents
 
