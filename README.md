@@ -83,3 +83,24 @@ Data Analytics — Code Academy
 Group: DA 202  
 November 2026
 
+## 📸 Dashboard Screenshots
+
+### General Hospital Overview
+
+![General Hospital Overview](hospital.jpg)
+
+### Mortality Analysis
+
+![Mortality Analysis](Mortality.jpg)
+
+### Visit Analysis
+
+![Visit Analysis](Visit%20Analysis.jpg)
+
+### Forecasting
+
+![Forecasting](Forecasting.jpg)
+
+### Clinical Measurements
+
+![Clinical Measurements](Clinical%20Measurements.jpg)
