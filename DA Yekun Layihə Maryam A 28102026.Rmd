@@ -1,0 +1,1715 @@
+---
+title: "DA Yekun Layihə"
+author: "Maryam Amirli"
+date: "`r Sys.Date()`"
+output: 
+  html_document:
+     toc: true
+     toc_float: true
+     css: style.css
+---
+
+<script>
+   $(document).ready(function() {
+     $head = $('#header');
+     $head.prepend('<img src=\"https://www.aztu.edu.az/sub_site/assets/dist/img/logo-footerr.png\" style=\"float: right;width: 200px;\"/>')
+   });
+</script>
+
+```{r setup, include=TRUE, message=FALSE, warning=FALSE, echo=FALSE}
+
+library(data.table)
+library(dplyr)
+library(lubridate)
+library(ggplot2)
+library(plotly)
+library(DT)
+library(knitr)
+library(janitor)
+library(stringr)
+
+setwd("/Users/meryem/Desktop/Hospital")
+
+pat = readRDS("patients.rds")
+enc = readRDS("encounters.rds")
+obs = readRDS("/Users/meryem/Desktop/Hospital/observations.rds")
+
+# Cədvəllər üçün funksiya: Copy, CSV, Excel, Print düymələri ilə
+dt = function(tab) {
+  datatable(tab,           
+            extensions = 'Buttons',
+            options = list(paging = TRUE,
+                           searching = TRUE,
+                           fixedColumns = TRUE,
+                           autoWidth = TRUE,
+                           ordering = TRUE,
+                           dom = 'Bftp',
+                           buttons = c('copy', 'csv', 'excel', 'print')))
+}
+
+```
+
+# Deskriptiv təhlil
+
+
+## Məlumatın hazirlanmasi
+
+> 1.MARITAL və PASSPORT sütunlarında boş dəyərlər ("") və "false" yazısı NA ilə əvəz edildi.
+
+```{r t1, include=TRUE, message=FALSE, warning=FALSE, echo=TRUE}
+
+pat = pat |> mutate(MARITAL = case_when(
+                        MARITAL == "" ~ NA,
+                        TRUE ~ MARITAL))
+
+pat = pat |> mutate(PASSPORT = case_when(
+                        PASSPORT == "" | PASSPORT == "false" ~ NA,
+                        TRUE ~ PASSPORT))
+
+table(pat$MARITAL, useNA = "ifany")
+
+```
+
+> 2.Analiz üçün lazım olmayan sütunlar silindi.
+
+```{r t2, include=TRUE, message=FALSE, warning=FALSE, echo=TRUE}
+
+pat = pat |> select(-SUFFIX, -MAIDEN, -PREFIX, -SSN, -DRIVERS)
+names(pat)
+
+```
+
+
+
+> 3.Pasiyentin sağ və ya vəfat etdiyini göstərən status sütunu yaradıldı.
+
+```{r t3, include=TRUE, message=FALSE, warning=FALSE, echo=TRUE}
+pat = pat |> mutate(status = case_when(
+                        is.na(DEATHDATE) ~ "alive",
+                        TRUE ~ "dead"))
+
+table(pat$status)
+```
+
+
+
+> 4. Yaş və yaş kategoriyasi yaradildi , yaş kategoriyalari tibbi məntiqə görə bölünüb : 1. uşaqlar, 2.gənc böyüklər, 3. orta yaş və          4.yaşlilar , ilə düşən patient sayi hesablandi.
+
+
+```{r t4, include=TRUE, message=FALSE, warning=FALSE, echo=TRUE}
+
+
+pat = pat |> mutate(age= case_when(
+  status=="alive" ~ 2017- year(BIRTHDATE),
+  status=="dead" ~ year(DEATHDATE) - year(BIRTHDATE),
+  TRUE ~ NA))
+
+pat = pat |> mutate( age_cat =case_when(
+                age>=0 & age<18 ~ "1. 0=<18",
+                age>=18 & age<40 ~ "2. 18=<40", 
+                age>=40 & age<65 ~ "3. 40=<65", 
+                age>=65 & age<=100 ~ "4. 65=<=100",
+                TRUE ~ NA)  
+  
+  
+) 
+
+
+
+dt(head(pat |> select(-FIRST, -LAST, -ADDRESS, -PASSPORT), 20))
+
+table(pat$age_cat, useNA = "ifany")
+
+```
+
+
+
+> Ad və soyadlarda olan rəqəmlər silindi 
+
+```{r t5, include=TRUE, message=FALSE, warning=FALSE, echo=TRUE}
+
+pat = pat |> mutate(FIRST = gsub("[0-9+]","",FIRST),
+                    LAST = gsub("[0-9+]","",LAST))
+
+```
+
+
+
+
+
+> **Encounters cədvəlinin təmizlənməsi:** 
+REASONDESCRIPTION sütununda boş dəyərlər ("") NA ilə əvəz olundu. "Emergency Room Admission" və "Emergency room admission" eyni vizit növü olduğu üçün birləşdirildi. CODE və REASONCODE sütunları analizdə lazım olmadığı üçün silindi.
+ 
+
+```{r t6, include=TRUE, message=FALSE, warning=FALSE, echo=TRUE}
+
+enc = enc |> mutate(REASONDESCRIPTION = case_when(REASONDESCRIPTION == "" ~ NA,
+                                                  TRUE ~ REASONDESCRIPTION),
+                    DESCRIPTION = case_when(DESCRIPTION == "Emergency Room Admission" ~ "Emergency room admission",
+                                            TRUE ~ DESCRIPTION)) |>
+             select(-CODE, -REASONCODE)
+
+ sum(is.na(enc$REASONDESCRIPTION))
+sum(enc$DESCRIPTION == "Emergency room admission")
+names(enc)
+
+
+```
+
+
+
+
+> **Vizit zamanı yaş:** Hər vizit üçün pasiyentin yaşı vizit ilindən doğum ili çıxılmaqla hesablandı. Bunun üçün patients cədvəlindən yalnız lazım olan sütunlar (ID, BIRTHDATE, GENDER, RACE) birləşdirildi.
+
+
+```{r t7, include=TRUE, message=FALSE, warning=FALSE, echo=TRUE}
+
+
+enc = enc |> left_join(pat |> select(ID, BIRTHDATE, GENDER, RACE), by = c("PATIENT" = "ID")) |>
+             mutate(visit_age = year(DATE) - year(BIRTHDATE))
+
+summary(enc$visit_age)
+
+enc = enc |> mutate(visit_age_cat = case_when(
+                      visit_age == 0 ~ "1. Körpə (0)",
+                      visit_age >= 1 & visit_age < 18 ~ "2. Uşaq (1-17)",
+                      visit_age >= 18 & visit_age < 40 ~ "3. Gənc (18-39)",
+                      visit_age >= 40 & visit_age < 65 ~ "4. Orta yaş (40-64)",
+                      visit_age >= 65 ~ "5. Qoca (65+)",
+                      TRUE ~ NA))
+
+table(enc$visit_age_cat, useNA = "ifany")
+
+
+sum(is.na(enc$BIRTHDATE))
+n_distinct(enc$PATIENT[is.na(enc$BIRTHDATE)])
+
+
+```
+
+> **Ölçmələr cədvəlinin hazırlanması:** Observations cədvəli "uzun" formadadır: bir vizitin hər ölçməsi (təzyiq, BMI, şəkər) ayrı sətirdə yazılır. Analiz üçün lazım olan 5 ölçmə seçildi və cədvəl dcast ilə "geniş" formaya salındı: hər vizit bir sətir, hər ölçmə bir sütun. Sonra vizit zamanı yaş və cins üçün encounters cədvəli ilə birləşdirildi.
+
+```{r t8, include=TRUE, message=FALSE, warning=FALSE, echo=TRUE}
+
+
+olcme = obs |> filter(DESCRIPTION %in% c("Body Mass Index", "Systolic Blood Pressure", "Diastolic Blood Pressure",
+                                         "Hemoglobin A1c/Hemoglobin.total in Blood", "Total Cholesterol")) |>
+               select(ENCOUNTER, DESCRIPTION, VALUE) |>
+               mutate(VALUE = as.numeric(VALUE))
+olum_sebebi = obs |> filter(UNITS == "") |>
+                     select(PATIENT, DATE, DESCRIPTION)
+rm(obs)
+invisible(gc())
+
+olcme_wide = dcast(as.data.table(olcme), ENCOUNTER ~ DESCRIPTION,
+                   value.var = "VALUE", fun.aggregate = mean, fill = NA)
+
+setnames(olcme_wide,
+         old = c("Body Mass Index", "Diastolic Blood Pressure", "Hemoglobin A1c/Hemoglobin.total in Blood",
+                 "Systolic Blood Pressure", "Total Cholesterol"),
+         new = c("bmi", "diastolic", "hba1c", "systolic", "cholesterol"))
+
+olcme_wide = olcme_wide |> left_join(enc |> select(ID, PATIENT, DATE, visit_age, visit_age_cat, GENDER),
+                                     by = c("ENCOUNTER" = "ID"))
+rm(olcme)
+invisible(gc())
+
+dim(olcme_wide)
+summary(olcme_wide |> select(bmi, diastolic, hba1c, systolic, cholesterol, visit_age))
+dt(head(olcme_wide, 50))
+
+
+
+```
+
+> **Ümumi cədvəl:** Analizdə istifadə olunan bütün cədvəllər (patients, encounters, observations) bir cədvəldə birləşdirildi. Hər sətir bir vizitdir: vizit məlumatı, pasiyent məlumatı, həmin vizitdə ölçülən 5 göstərici və pasiyentin ölüm səbəbi.
+
+```{r t9, include=TRUE, message=FALSE, warning=FALSE, echo=TRUE}
+
+olum_sebebi_1 = olum_sebebi |> arrange(PATIENT, DATE) |>
+                               distinct(PATIENT, .keep_all = TRUE) |>
+                               select(PATIENT, olum_sebebi = DESCRIPTION)
+
+hospital = enc |> left_join(pat |> select(ID, status, DEATHDATE),
+                            by = c("PATIENT" = "ID")) |>
+
+                  left_join(olcme_wide |> select(ENCOUNTER, bmi, diastolic, hba1c, systolic, cholesterol),
+                            by = c("ID" = "ENCOUNTER")) |>
+                  left_join(olum_sebebi_1, by = "PATIENT")
+
+dim(hospital)
+n_distinct(hospital$PATIENT)
+names(hospital)
+dt(head(hospital, 50))
+
+
+```
+
+
+## Pasiyentlər
+
+> 1. Yaş qrupu və cinsə görə pasiyent sayı.
+
+```{r p1, include=TRUE, message=FALSE, warning=FALSE, echo=TRUE}
+
+p1=pat |> group_by(age_cat,GENDER) |> summarise(pat_count = n_distinct(ID))
+
+dt(p1)
+
+ggplotly(ggplot(p1, aes(age_cat, pat_count, fill = GENDER)) +
+           geom_col(position = "dodge") +
+           theme_minimal() +
+           labs(title = " Yaş qrupu və cinsə görə pasiyent sayı",
+                x = "Yaş qrupu",
+                y = "Pasiyent sayı"))
+
+p1_1 = pat |> group_by(age_cat) |> summarise(pat_count = n_distinct(ID), .groups = "drop") |>
+            mutate(yash_sayi = case_when(
+                        age_cat == "1. 0=<18" ~ 18,
+                        age_cat == "2. 18=<40" ~ 22,
+                        age_cat == "3. 40=<65" ~ 25,
+                        age_cat == "4. 65=<=100" ~ 36),
+                   pat_per_year = round(pat_count / yash_sayi))
+
+dt(p1_1)
+        
+mean(pat$age < 18) * 100
+
+
+```
+
+> **Serh** Qadin ve Kişi pasiyentlərinin sayi təqribi eynidir, xirda fərqlənmə (18-40): Qadin sayi kişi sayindan çoxdur və 40-65: kişi sayi qadin sayindan çoxdur yaş araliqlarinda müşahidə olunur . Ən çox pasient sayi 40 ve 65 yaş araliqdadir. Bu yaş araliqinda hər yaşa düşən pasient sayida başqa kategoriyalar ilə müqaisədə daha çoxdur. Səbəbidə odur ki adətən bü yaş araliqlarinda insanlarda səhhəti ilə problemlər yaranir və müraciət sayida artir. 65-100 araliqinda olan pasientlərin sayi azdir çünki, bu yaş araqliqinda əhalinin sayi azdir və təxminən yarisi rəhmətə gedib. 18 yaşa qədər pasientlərin sayi azdirç çünki əhalidə uşaqlarin payi azdir (17%), ama bu onlarin xəstəxanaya az müraciət etdiyi demək deyil , bu vizitlər bölməsində yoxlanilacaq.
+
+
+> 2. İrqə görə pasiyent sayi
+
+```{r p2, include=TRUE, message=FALSE, warning=FALSE, echo=TRUE}
+
+p2 = pat |> group_by( RACE) |> summarise(pat_count = n_distinct(ID))
+
+dt(p2)
+
+plot_ly(data = p2,
+        labels = ~RACE,
+        values = ~pat_count,
+        type = "pie",
+        textinfo= "label+percent"
+                ) |> layout(title = "İrqə görə pasiyent sayi")
+
+```
+
+> **Şərh** Pasiyentlərin böyük əksəriyyəti (77,4%) ağ irqə aiddir. Digər qruplar xeyli kiçikdir: hispanic (9.66%), black (7.18%), asian (5.77%). "native" irqində isə cəmi 12 pasiyent var (0.009%). Belə kiçik qrup üzrə nəticə çıxarmaq düzgün deyil. Bu o deməkdir ki, analizin ümumi nəticələri əsasən ağ irqli pasiyentləri təsvir edir, kiçik qruplar üçün isə ayrıca yoxlama lazımdır.
+
+> 3. Yaş kategoriyasina görə vəfat edənlərin sayi
+
+
+```{r p3, include=TRUE, message=FALSE, warning=FALSE, echo=TRUE}
+
+p3 = pat |> group_by(age_cat, status) |> summarise(pat_count = n_distinct(ID), .groups = "drop")
+
+p3_wide = dcast(as.data.table(p3), age_cat ~ status, value.var = "pat_count")
+
+p3_wide |> adorn_totals(c("row", "col"))
+
+ggplotly(ggplot(p3,aes(age_cat,pat_count, fill = status)) + geom_col(position = "dodge") + theme_minimal() +
+                                                   labs( x= "Yaş kategoriyasi",
+                                                         y= " Pasient sayi",
+                                                         title = " Yaş kategoriyasi və statusa gore pasient sayi "))
+
+```
+
+> **Şərh** 65-100 yaş araliqda pasiyentlərin sayi azdir, sag pasientlərlə vəfat etmiş pasientlərin sayi təxmini bərabərdi. Qalan bütun kategoriyalarda sag pasiyentlərin sayi vəfat etmiş pasiyentlərərdən xeyli çoxdur.
+Qeyd: vəfat edənlərin yaşı ölüm tarixinə, sağ olanların yaşı isə 2017-ci ilə görə hesablanıb, ona görə bu cədvəl dəqiq ölüm faizini yox, sadəcə sayları müqayisə edir.
+
+> 4. Cinsiyyətə görə vəfat etmişlər.
+
+```{r p4, include=TRUE, message=FALSE, warning=FALSE, echo=TRUE}
+
+p4 = pat |> filter(status == "dead") |>
+            group_by(GENDER) |>
+            summarise(orta_yas = round(mean(age), 1),
+                      pat_count = n_distinct(ID),
+                      .groups = "drop")
+
+p4_outlier = pat |> filter(status == "dead") |>
+                    group_by(GENDER) |>
+                    summarise(outlier_count = sum((GENDER == "F" & age < 8) | (GENDER == "M" & age < 11)),
+                              under_1_year = sum(age == 0),
+                              .groups = "drop")
+
+dt(p4_outlier)
+
+
+
+dt(p4)
+
+ggplotly(ggplot(pat |> filter(status == "dead"), aes(GENDER, age)) +
+           geom_boxplot(fill = "darkred") +
+           theme_minimal() +
+           labs(title = "Cinsə görə vəfat yaşı", x = "Cins", y = "Vəfat yaşı"))
+
+
+```
+
+> **Şərh** Median vəfat yaşı qadınlarda 60, kişilərdə isə 58-dir. Yəni vəfat etmiş qadınların yarısı 60 yaşından əvvəl, yarısı isə sonra vəfat edib. Kişilərdə bu həddi 58 yaşdır. Median uşaq ölümü hallarından (kənar dəyərlərdən) az təsirləndiyi üçün tipik vəfat yaşını ortalamadan daha düzgün göstərir.Qrafikdə anomaliya halları müşahidə olunur: qadınlarda 0–7, kişilərdə 0–10 yaşda vəfat edənlər statistik kənar dəyərlərdir (qadınlarda 473, kişilərdə 658 pasiyent). Bu, məlumat səhvi deyil, uşaq ölümü hallarını göstərir. Onlardan 355-i 1 yaşına çatmamış vəfat edib. Ümumilikdə nəticə göstərir ki, kişilər qadınlardan daha erkən yaşda vəfat edir, bu da xəstəxana üçün kişilərdə profilaktik müayinələrin daha vacib olduğunu göstərə bilər.
+
+
+
+> 5. Ölüm yaşı qrupuna görə ölüm sayı.
+
+```{r p5, include=TRUE, message=FALSE, warning=FALSE, echo=TRUE}
+
+p5 = pat |> filter(status == "dead") |>
+            mutate(olum_yas_cat = case_when(
+                      age == 0 ~ "1. Körpə (0)",
+                      age >= 1 & age < 18 ~ "2. Uşaq (1-17)",
+                      age >= 18 & age < 40 ~ "3. Gənc (18-39)",
+                      age >= 40 & age < 65 ~ "4. Orta yaş (40-64)",
+                      age >= 65 ~ "5. Qoca (65+)",
+                      TRUE ~ NA)) |>
+            group_by(olum_yas_cat, GENDER) |>
+            summarise(olum_sayi = n_distinct(ID), .groups = "drop")
+
+p5_wide = dcast(as.data.table(p5), olum_yas_cat ~ GENDER, value.var = "olum_sayi")
+p5_wide |> adorn_totals(c("row", "col"))
+
+ggplotly(ggplot(p5, aes(olum_yas_cat, olum_sayi, fill = GENDER)) +
+           geom_col(position = "dodge") +
+           theme_minimal() +
+           labs(title = "Ölüm yaşı qrupuna və cinsə görə ölüm sayı",
+                x = "Ölüm yaşı qrupu",
+                y = "Ölüm sayı"))
+
+```
+
+> **Şərh:** Ümumilikdə 33 074 pasiyent vəfat edib. Ölümlərin ən çoxu orta yaş (40–64, 14 648 nəfər) və yaşlı (65+, 12 991 nəfər) qruplarına düşür. 355 körpə 1 yaşına çatmamış vəfat edib (169 qız, 186 oğlan). Bütün yaş qruplarında kişilərin ölüm sayı qadınlardan çoxdur, ən böyük fərq uşaqlarda (827 oğlan, 564 qız) və orta yaşda (8 099 kişi, 6 549 qadın) müşahidə olunur.
+
+> 6. Pasiyentlər nədən vəfat edir?
+
+
+```{r p6, include=TRUE, message=FALSE, warning=FALSE, echo=TRUE}
+
+p6 = olum_sebebi |> left_join(pat |> select(ID, GENDER, age, status), by = c("PATIENT" = "ID")) |>
+                    filter(status == "dead") |>
+                    mutate(sebeb = case_when(grepl("lung", DESCRIPTION) ~ "Ağciyər xərçəngi",
+                                             grepl("bronchitis|emphysema", DESCRIPTION) ~ "Xroniki ağciyər xəstəliyi",
+                                             DESCRIPTION == "Myocardial Infarction" ~ "İnfarkt",
+                                             DESCRIPTION == "Cardiac Arrest" ~ "Ürəyin dayanması",
+                                             DESCRIPTION == "Stroke" ~ "İnsult",
+                                             DESCRIPTION == "Pneumonia" ~ "Pnevmoniya",
+                                             grepl("Alzheimer", DESCRIPTION) ~ "Alzheimer",
+                                             DESCRIPTION == "Drug overdose" ~ "Narkotik zəhərlənməsi",
+                                             DESCRIPTION == "End stage renal disease" ~ "Böyrək çatışmazlığı",
+                                             TRUE ~ NA),
+                           olum_yas_cat = case_when(age == 0 ~ "1. Körpə (0)",
+                                                    age >= 1 & age < 18 ~ "2. Uşaq (1-17)",
+                                                    age >= 18 & age < 40 ~ "3. Gənc (18-39)",
+                                                    age >= 40 & age < 65 ~ "4. Orta yaş (40-64)",
+                                                    age >= 65 ~ "5. Qoca (65+)",
+                                                    TRUE ~ NA))
+
+n_distinct(p6$PATIENT)
+
+# Cinsə görə
+p6_cins = p6 |> group_by(sebeb, GENDER) |>
+                summarise(olum_sayi = n_distinct(PATIENT), .groups = "drop")
+
+p6_cins_wide = dcast(as.data.table(p6_cins), sebeb ~ GENDER, value.var = "olum_sayi", fill = 0) |>
+               mutate(Cemi = F + M,
+                      faiz = round(Cemi / sum(Cemi) * 100, 1)) |>
+               arrange(desc(Cemi))
+dt(p6_cins_wide)
+
+ggplotly(ggplot(p6_cins, aes(olum_sayi, reorder(sebeb, olum_sayi), fill = GENDER)) +
+           geom_col(position = "dodge") +
+           theme_minimal() +
+           labs(title = "Ölüm səbəbləri cinsə görə",
+                x = "Ölüm sayı",
+                y = "Ölüm səbəbi"))
+
+# Yaş qrupuna görə
+p6_yas = p6 |> group_by(olum_yas_cat, sebeb) |>
+               summarise(olum_sayi = n_distinct(PATIENT), .groups = "drop")
+
+dcast(as.data.table(p6_yas), sebeb ~ olum_yas_cat, value.var = "olum_sayi", fill = 0) |>
+  adorn_totals(c("row", "col"))
+
+# Ağciyər xərçəngi: 40-64 yaş aralığında hansı yaşda daha çox ölüm var?
+p6_agciyer = p6 |> filter(sebeb == "Ağciyər xərçəngi", age >= 40, age <= 64) |>
+                   group_by(age) |>
+                   summarise(olum_sayi = n_distinct(PATIENT), .groups = "drop") |>
+                   right_join(data.frame(age = 40:64), by = "age") |>
+                   mutate(olum_sayi = ifelse(is.na(olum_sayi), 0, olum_sayi)) |>
+                   arrange(age)
+
+dt(p6_agciyer)
+
+ggplotly(ggplot(p6_agciyer, aes(age, olum_sayi)) +
+           geom_col(fill = "violet") +
+           theme_minimal() +
+           labs(title = "Ağciyər xərçəngindən ölüm: 40-64 yaş",
+                x = "Ölüm yaşı",
+                y = "Ölüm sayı"))
+
+
+
+```
+
+> **Şərh:**   Ölüm səbəbi yalnız vəfat edənlərin 42%-ində məlumdur (a5), ona görə faizlər səbəbi məlum olan ölümlərə aiddir. Səbəbi məlum olan ölümlərin yarıdan çoxu ağciyər xəstəlikləri ilə bağlıdır: xroniki ağciyər xəstəliyi (28.8%) və ağciyər xərçəngi (26.7%). Üçüncü yerdə infarktdır (20.4%). Ən böyük fərq cinsdə görünür: kişilər infarktdan qadınlardan 5 dəfə çox (2 401 və 448), ürəyin dayanmasından isə 6 dəfə çox (600 və 100) vəfat edir. Bu, p4 və p5-dəki nəticəni izah edir: kişilər ürək xəstəlikləri səbəbindən daha erkən və daha çox vəfat edir. Ağciyər xərçəngindən də kişilər daha çox ölür (2 175 və 1 552). Alzheimer və pnevmoniya isə əsasən yaşlıların ölüm səbəbidir. Xəstəxana üçün nəticə: kişilər üçün ürək müayinəsi, hamı üçün isə ağciyər müayinəsi ən vacib profilaktika istiqamətləridir. Real həyatda ağciyər xərçənginin kişilərdə daha çox rast gəlinməsinin əsas səbəbi siqaret hesab olunur, amma datada siqaret haqqında məlumat yoxdur, ona görə bunu yoxlaya bilmirik. Daha geniş analiz etsək ağciyər xərçəngində vəfat edənlər əsasən 45 yaşdan başlayir (6 adam var) və 46 yaşda bu səbəbdən vəfat edənlərin sayi xeyli artir və 51 yaşda maximum ölüm sayina çatir (246), buda deməkdirki xəstəxana 45 yaşda müraciət edən xəstələrə xüsusi diqqət yetirməlidir, çünki ag ciyər xərçənginin ölüm risk qrupuna daxil olurlar.
+
+
+## Vizitlər
+
+> 1.İllər üzrə vizit sayi
+
+
+```{r v1, include=TRUE, message=FALSE, warning=FALSE, echo=TRUE}
+
+
+
+v1 = enc |> filter(DESCRIPTION != "Death Certification") |>
+            group_by(il = year(DATE)) |>
+            summarise(vizit_sayi = n_distinct(ID),
+                      pas_sayi = n_distinct(PATIENT),
+                      .groups = "drop") |>
+            mutate(pas_basina_vizit = round(vizit_sayi / pas_sayi,1))
+
+dt(v1)
+
+
+ggplotly(ggplot(v1, aes(il, vizit_sayi)) +
+           geom_line(colour = "darkred") +
+           geom_point() +
+           theme_minimal() +
+           labs(title = "İllər üzrə vizit sayı",
+                x = "İl",
+                y = "Vizit sayı"))
+
+
+```
+
+> **Şərh:** Real vizitlər yalnız 24.05.2010 – 24.05.2017 tarixləri arasındadır (7 il). 2011–2016-cı illərdə vizit sayı sabitdir (təxminən 178–179 min). 2010 və 2017-ci illər natamam olduğu üçün az görünür: 2010-da məlumat may ayından başlayır, 2017-də isə may ayında bitir. Hər il təxminən 84 min fərqli pasiyent müraciət edir.
+
+
+
+> 2. Vizit zamanı yaş qrupuna görə vizit və pasiyent sayı.
+
+```{r v2, include=TRUE, message=FALSE, warning=FALSE, echo=TRUE}
+
+v2 = enc |> filter(DESCRIPTION != "Death Certification", !is.na(visit_age_cat)) |>
+            group_by(visit_age_cat) |>
+            summarise(vizit_sayi = n_distinct(ID),
+                      pas_sayi = n_distinct(PATIENT),
+                      pas_il = n_distinct(PATIENT, visit_age),
+                      .groups = "drop") |>
+            mutate(ilde_vizit = round(vizit_sayi / pas_il, 1),
+                   vizit_payi = round(vizit_sayi / sum(vizit_sayi) * 100, 1))
+
+dt(v2)
+
+ggplotly(ggplot(v2, aes(visit_age_cat, ilde_vizit)) +
+           geom_col(fill = "darkred") +
+           theme_minimal() +
+           labs(title = "Yaş qrupuna görə bir pasiyentin ildə vizit sayı",
+                x = "Vizit zamanı yaş qrupu",
+                y = "Bir pasiyentin ildə vizit sayı"))
+
+
+```
+
+> **Şərh:** Yaş qruplarını ədalətli müqayisə etmək üçün bir pasiyentin bir yaş ilinə düşən vizit sayı hesablandı (yalnız pasiyentin xəstəxanaya gəldiyi illər nəzərə alınıb). Ən çox müraciət edənlər körpələrdir (ildə təxminən 4,1 dəfə), sonra uşaqlar gəlir (ildə təxminən 2,5 dəfə). 18 yaşdan sonra bu rəqəm ildə təxminən 1,7–2,2 dəfəyə düşür. Vizitlərin ən böyük payı isə uşaqlara aiddir (30.9%), çünki bu qrup 17 yaş ilini əhatə edir.
+
+
+> 3. Yaş qrupuna görə ən çox rast gələn 5 müraciət səbəbi.
+
+```{r v3, include=TRUE, message=FALSE, warning=FALSE, echo=TRUE}
+
+v3 = enc |> filter(DESCRIPTION != "Death Certification",
+                   !is.na(visit_age_cat),
+                   !is.na(REASONDESCRIPTION)) |>
+            mutate(sebeb = gsub(" \\(disorder\\)", "", REASONDESCRIPTION)) |>
+            group_by(visit_age_cat, sebeb) |>
+            summarise(vizit_sayi = n_distinct(ID), .groups = "drop") |>
+            group_by(visit_age_cat) |>
+            mutate(faiz = round(vizit_sayi / sum(vizit_sayi) * 100, 1)) |>
+            slice_max(vizit_sayi, n = 5) |>
+            ungroup()
+
+dt(v3)
+
+ggplotly(ggplot(v3, aes(faiz, sebeb, fill = visit_age_cat)) +
+           geom_col(show.legend = FALSE) +
+           facet_wrap(~ visit_age_cat, scales = "free_y", ncol = 2) +
+           theme_minimal() +
+           labs(title = "Yaş qrupuna görə ən çox rast gələn 5 müraciət səbəbi",
+                x = "Səbəbi qeyd olunan vizitlərin faizi (%)",
+                y = ""),
+         height = 900)
+
+```
+
+> **Şərh:** Hər yaş qrupunun öz əsas səbəbi var. Körpələrdə ən çox qulaq iltihabı (Otitis media, 42.7%) görünür. Uşaqlarda virus sinusiti (19.0%) ilə yanaşı diqqət əskikliyi pozuntusu (ADHD, 14.1%) ikinci yerdədir. Gənclərdə müraciətlərin yarıdan çoxu hamiləlik ilə bağlıdır (51.6%). Orta yaş və yaşlılarda ən çox tənəffüs yolu infeksiyaları (sinusit, faringit, bronxit) rast gəlinir, 65 yaşdan sonra isə Alzheimer xəstəliyi ilk 5-liyə daxil olur (5.2%).Körpələrç uşaqlardan fərqli olaraq atopic dermatit (Atopic dermatitis) problemindən əziyyət çəkir (6.2%) .
+Astma xəstəliyi 18 yaşdan sonra pasiyentlərdə daha çox yayilir. Viral sinusitis, acute viral pharyngitis və acute bronchitis xəstələr arasinda ən geniş yayilmiş xəstəlikdir. 
+
+
+> 4. Hamiləlik yaşı: qadınlar hansı yaşda hamilə olurlar?
+
+```{r v4, include=TRUE, message=FALSE, warning=FALSE, echo=TRUE}
+
+hamile = enc |> filter(REASONDESCRIPTION == "Normal pregnancy", !is.na(visit_age)) |>
+                group_by(PATIENT) |>
+                summarise(hamile_yas = min(visit_age),
+                          vizit_sayi = n(),
+                          .groups = "drop")
+
+summary(hamile$hamile_yas)
+
+sum(hamile$hamile_yas < 18)
+sum(hamile$hamile_yas >= 40)
+
+v4 = hamile |> group_by(hamile_yas) |>
+               summarise(qadin_sayi = n(), .groups = "drop")
+
+ggplotly(ggplot(v4, aes(hamile_yas, qadin_sayi)) +
+           geom_col(fill = "pink") +
+           theme_minimal() +
+           labs(title = "Hamiləlik yaşına görə qadın sayı",
+                x = "Hamiləlik yaşı",
+                y = "Qadın sayı"))
+
+```
+
+> **Şərh:** 2010–2017-ci illərdə 9 444 qadın hamiləliyə görə müraciət edib. Ən gənc hamilə 15, ən yaşlı isə 51 yaşındadır, median yaş 26-dır. Ən çox hamiləlik 25–26 yaşlarda müşahidə olunur. 18 yaşdan kiçik 728 qadın və 40 yaşdan böyük 1 236 qadın hamilə olub. Tibbi baxımdan bu iki qrup yüksək risk qrupudur və xüsusi nəzarət tələb edir. Bu nəticə xəstəxana üçün doğum şöbəsinin və risk qruplarına nəzarət proqramlarının planlaşdırılmasında istifadə oluna bilər. Qrafikdə 24-dən 25 yaşa keçəndə qadın sayının birdən 2 dəfə artması və 45–50 yaşlarda hamiləliyin qeyri-real dərəcədə yüksək olması diqqət çəkir.
+
+
+> 6. Alzheimer xəstəliyi hansı yaşdan başlayır?
+
+```{r v6, include=TRUE, message=FALSE, warning=FALSE, echo=TRUE}
+
+
+alzheimer = enc |> filter(grepl("Alzheimer", REASONDESCRIPTION), !is.na(visit_age)) |>
+                   mutate(alz_novu = case_when(grepl("early onset", REASONDESCRIPTION) ~ "Erkən (ailəvi)",
+                                               TRUE ~ "Adi")) |>
+                   group_by(PATIENT, alz_novu) |>
+                   summarise(ilk_yas = min(visit_age), .groups = "drop")
+
+v6 = alzheimer |> group_by(alz_novu) |>
+                  summarise(pas_sayi = n(),
+                            min_yas = min(ilk_yas),
+                            median_yas = median(ilk_yas),
+                            max_yas = max(ilk_yas),
+                            yas_65_den_kicik = sum(ilk_yas < 65),
+                            .groups = "drop")
+dt(v6)
+
+v6_yas = alzheimer |> group_by(alz_novu, ilk_yas) |>
+                      summarise(pas_sayi = n(), .groups = "drop")
+
+ggplotly(ggplot(v6_yas, aes(ilk_yas, pas_sayi, fill = alz_novu)) +
+           geom_col() +
+           theme_minimal() +
+           labs(title = "Alzheimer xəstəliyinin ilk qeyd olunduğu yaş",
+                x = "İlk vizit yaşı",
+                y = "Pasiyent sayı",
+                fill = "Alzheimer növü"))
+
+
+```
+
+> **Şərh:** Məlumatlarda Alzheimer xəstəliyinin 2 növü var. Adi Alzheimer 1 016 pasiyentdə qeyd olunub, ən erkən 69 yaşda başlayır, median yaş 81-dir. 65 yaşdan əvvəl heç bir hal yoxdur. Erkən başlayan ailəvi (irsi) Alzheimer isə 249 pasiyentdə var, 47 yaşdan başlayır, median yaş 61-dir və onlardan 178-i 65 yaşdan əvvəl xəstələnib. Yəni Alzheimer təkcə yaşlıların xəstəliyi deyil: ailəsində bu xəstəlik olan 45–65 yaşlı insanlar da risk qrupudur və xəstəxana onlar üçün erkən müayinə təklif edə bilər. Qrafikdə anomaliya da görünür: adi Alzheimer 65–69 yaşda cəmi 1 nəfərdə, 70–74 yaşda isə birdən 141 nəfərdə qeyd olunub. Real həyatda xəstəlik tədricən artır, belə kəskin sərhəd süni məlumatın izidir.
+
+
+> 7. Hər yaş qrupu hansı növ vizitlə gəlir?
+
+```{r v7, include=TRUE, message=FALSE, warning=FALSE, echo=TRUE}
+
+
+v7 = enc |> filter(DESCRIPTION != "Death Certification", !is.na(visit_age_cat)) |>
+            mutate(vizit_novu = case_when(grepl("mergency", DESCRIPTION) ~ "Təcili",
+                                          grepl("Prenatal|Obstetric", DESCRIPTION) ~ "Hamiləlik",
+                                          grepl("check-up", DESCRIPTION) ~ "Profilaktik",
+                                          grepl("dmission|Inpatient", DESCRIPTION) ~ "Stasionar",
+                                          grepl("Drug", DESCRIPTION) ~ "Narkotik müalicəsi",
+                                          TRUE ~ "Ambulator")) |>
+            group_by(visit_age_cat, vizit_novu) |>
+            summarise(vizit_sayi = n_distinct(ID), .groups = "drop") |>
+            group_by(visit_age_cat) |>
+            mutate(faiz = round(vizit_sayi / sum(vizit_sayi) * 100, 1)) |>
+            ungroup()
+
+v7_wide = dcast(as.data.table(v7), visit_age_cat ~ vizit_novu, value.var = "faiz", fill = 0)
+dt(v7_wide)
+
+ggplotly(ggplot(v7, aes(visit_age_cat, faiz, fill = vizit_novu)) +
+           geom_col() +
+           theme_minimal() +
+           labs(title = "Yaş qrupuna görə vizit növləri (%)",
+                x = "Vizit zamanı yaş qrupu",
+                y = "Faiz",
+                fill = "Vizit növü"))
+
+
+```
+
+> **Şərh:**  Bütün yaş qruplarında vizitlərin çoxu ambulatordur. Körpələr demək olar ki, yalnız ambulator gəlir (99.8%). Gənclərdə vizitlərin 20.9%-i hamiləliklə bağlıdır. Təcili müraciət gənclərdə (6.9%) və yaşlılarda (6.2%) ən yüksəkdir. Profilaktik müayinə (check-up) yaşla artır: uşaq və gənclərdə cəmi 1.5%, orta yaşda 8.0%, yaşlılarda 10.6%. Narkotik asılılığı müalicəsi isə ən çox yaşlılarda (4.0%) görünür, bu real həyat üçün gözlənilməzdir. Qeyd: ən çox vizit növü olan "Outpatient Encounter"-də səbəb heç vaxt yazılmır, buna görə REASONDESCRIPTION çox vaxt boşdur.
+
+
+
+> 8. Ən çox müraciət edən pasiyentlər: kimdir və niyə gəlir?
+
+```{r v8, include=TRUE, message=FALSE, warning=FALSE, echo=TRUE}
+
+top10 = enc |> filter(DESCRIPTION != "Death Certification") |>
+               group_by(PATIENT) |>
+               summarise(vizit_sayi = n_distinct(ID),
+                         prosedur_sayi = n_distinct(ID[DESCRIPTION == "Outpatient procedure"]),
+                         .groups = "drop") |>
+               slice_max(vizit_sayi, n = 10)
+
+v8 = enc |> filter(PATIENT %in% top10$PATIENT, DESCRIPTION != "Death Certification", !is.na(REASONDESCRIPTION)) |>
+            group_by(PATIENT, esas_sebeb = REASONDESCRIPTION) |>
+            summarise(sebeb_sayi = n_distinct(ID), .groups = "drop") |>
+            group_by(PATIENT) |>
+            slice_max(sebeb_sayi, n = 1, with_ties = FALSE) |>
+            ungroup() |>
+            right_join(top10, by = "PATIENT") |>
+            left_join(pat |> select(ID, GENDER, age), by = c("PATIENT" = "ID")) |>
+            select(vizit_sayi, prosedur_sayi, GENDER, age, esas_sebeb) |>
+            arrange(desc(vizit_sayi))
+dt(v8)
+
+# Müqayisə üçün: adi pasiyent neçə dəfə gəlir?
+enc |> filter(DESCRIPTION != "Death Certification") |>
+       group_by(PATIENT) |>
+       summarise(vizit_sayi = n_distinct(ID), .groups = "drop") |>
+       summarise(median = median(vizit_sayi), max = max(vizit_sayi))
+
+```
+
+> **Şərh:** Adi pasiyent 2010–2017-ci illərdə xəstəxanaya orta hesabla (median) 10 dəfə müraciət edib, ən çox müraciət edən pasiyentlər isə 103–122 dəfə gəlib (bərabər vizit sayına görə siyahıda 10 yox, 11 pasiyent var). Onlardan 9-u uşaqlıqdan diqqət əskikliyi və hiperaktivlik pozuntusu (ADHD) olan 17–21 yaşlı gənclərdir, yəni xəstəxananın ən "daimi" pasiyentləri ADHD-li uşaqlardır. Bu, v3-dəki nəticəni təsdiqləyir: uşaqlarda ADHD ikinci ən çox müraciət səbəbidir. Xəstəxana üçün nəticə: ADHD-li uşaqlar üçün uzunmüddətli müalicə və nəzarət proqramı yükü azaltmağa kömək edə bilər. Qeyd: bu pasiyentlərin əksəriyyətində düz 60 ambulator prosedur qeyd olunub, bu qədər eyni rəqəm süni məlumatın izidir.
+
+
+
+> **Ağciyər xərçəngi: təcili yardımdan ölümə qədər.** Təcili yardıma "ağciyər xərçəngi şübhəsi" ilə gələn pasiyentlərin neçəsi vəfat edib, ilk vizitdən ölümə qədər nə qədər vaxt keçib və ölüm səbəbi nədir.
+
+```{r v9, include=TRUE, message=FALSE, warning=FALSE, echo=TRUE}
+
+# Bu səbəblə hansı növ vizitlər var?
+enc |> filter(REASONDESCRIPTION == "Suspected lung cancer (situation)") |>
+       count(DESCRIPTION)
+
+v9 = enc |> filter(REASONDESCRIPTION == "Suspected lung cancer (situation)") |>
+            group_by(PATIENT, GENDER) |>
+            summarise(ilk_tarix = min(DATE), ilk_yas = min(visit_age), .groups = "drop") |>
+            left_join(pat |> select(ID, DEATHDATE), by = c("PATIENT" = "ID")) |>
+            mutate(vefat = !is.na(DEATHDATE),
+                   olume_qeder_ay = round(as.numeric(DEATHDATE - ilk_tarix) / 30, 1))
+
+
+# Ümumi nəticə
+v9 |> summarise(pasiyent = n(),
+                vefat_eden = sum(vefat),
+                vefat_faiz = round(mean(vefat) * 100, 1),
+                median_ay = median(olume_qeder_ay, na.rm = TRUE),
+                min_yas = min(ilk_yas, na.rm = TRUE),
+                max_yas = max(ilk_yas, na.rm = TRUE))
+
+# İlk vizit ilinə görə vəfat faizi
+v9 |> group_by(ilk_il = year(ilk_tarix)) |>
+      summarise(pasiyent = n(), vefat_faiz = round(mean(vefat) * 100, 1), .groups = "drop")
+
+# Cinsə görə
+v9 |> filter(!is.na(GENDER)) |>
+      group_by(GENDER) |>
+      summarise(pasiyent = n(),
+                vefat_faiz = round(mean(vefat) * 100, 1),
+                median_ay = median(olume_qeder_ay, na.rm = TRUE), .groups = "drop")
+
+# Vəfat edənlərin ölüm səbəbi
+olum_sebebi |> filter(PATIENT %in% v9$PATIENT[v9$vefat]) |>
+               distinct(PATIENT, DESCRIPTION) |>
+               mutate(sebeb = case_when(grepl("lung", DESCRIPTION) ~ "Ağciyər xərçəngi",
+                                        TRUE ~ "Digər")) |>
+               count(sebeb)
+
+# İlk təcili vizitdən ölümə qədər müddət
+v9_vaxt = v9 |> filter(vefat) |>
+                mutate(muddet = case_when(olume_qeder_ay <= 6 ~ "1. 0-6 ay",
+                                          olume_qeder_ay <= 12 ~ "2. 6-12 ay",
+                                          olume_qeder_ay <= 24 ~ "3. 1-2 il",
+                                          TRUE ~ "4. 2 ildən çox")) |>
+                count(muddet) |>
+                mutate(faiz = round(n / sum(n) * 100, 1))
+v9_vaxt
+
+ggplotly(ggplot(v9_vaxt, aes(muddet, n)) +
+           geom_col(fill = "darkred") +
+           theme_minimal() +
+           labs(title = "İlk təcili vizitdən ölümə qədər keçən müddət",
+                x = "Müddət",
+                y = "Vəfat edən pasiyent sayı"))
+
+```
+
+> **Şərh:** Təcili yardıma ağciyər xərçəngi şübhəsi ilə 739 pasiyent müraciət edib, onların 594-ü (80.4%) vəfat edib. Bu ümumi faiz real riski azaldır, çünki son illərdə gələnlərin hələ vəfat etməyə vaxtı olmayıb: ilk vizit ilinə görə baxanda 2010–2012-də gələnlərin 97–100%-i, 2016-da gələnlərin 42,9%-i vəfat edib, 2017-də gələnlər isə hələ sağdır. İlk təcili vizitdən ölümə qədər median 9.4 ay keçib: vəfat edənlərin 67.8%-i 6-12 ay ərzində, 17%-i 1-2 il ərzində, 13.3%-i isə 2 ildən sonra dünyasını dəyişib. Ölüm səbəbi qeyd olunan 579 pasiyentdən 574-nün (99%) səbəbi məhz ağciyər xərçəngidir, yəni şübhə təsdiqlənib. Kişi və qadınlarda nəticə demək olar ki, eynidir: vəfat faizi 81.1% və 79.8%, median müddət 9.35 və 9.5 ay. Xəstəxana üçün nəticə: ağciyər xərçəngi xəstəxanaya çox gec, artıq təcili vəziyyətdə gəlir. Ona görə 45 yaşdan sonra ağciyərin müayinəsi vacibdir.
+
+
+> **Ölümdən əvvəlki illərdə vizitlər.** Vəfat etmiş pasiyentlərin ölümdən əvvəlki 5 ildə xəstəxanaya nə qədər tez-tez gəldiyi yoxlanıldı. Datada vizitlərin demək olar ki, hamısı 2010-cu ildən sonradır, ona görə hər pasiyentin son 5 ili tam görünsün deyə yalnız 2016-2017-ci illərdə vəfat edənlər götürüldü.
+
+```{r v10, include=TRUE, message=FALSE, warning=FALSE, echo=TRUE}
+
+v10 = enc |> filter(DESCRIPTION != "Death Certification") |>
+             left_join(pat |> select(ID, DEATHDATE), by = c("PATIENT" = "ID")) |>
+             filter(!is.na(DEATHDATE), year(DEATHDATE) >= 2016) |>
+             mutate(olume_qeder_il = floor(as.numeric(DEATHDATE - DATE) / 365)) |>
+             filter(olume_qeder_il >= 0, olume_qeder_il <= 4)
+
+n_distinct(v10$PATIENT)
+
+v10_il = v10 |> group_by(olume_qeder_il) |>
+                summarise(vizit_sayi = n(),
+                          tecili_faiz = round(mean(grepl("mergency", DESCRIPTION)) * 100, 1),
+                          .groups = "drop") |>
+                mutate(pasiyent_basina = round(vizit_sayi / n_distinct(v10$PATIENT), 1),
+                       dovr = case_when(olume_qeder_il == 4 ~ "1. Ölümdən 5 il əvvəl",
+                                        olume_qeder_il == 3 ~ "2. Ölümdən 4 il əvvəl",
+                                        olume_qeder_il == 2 ~ "3. Ölümdən 3 il əvvəl",
+                                        olume_qeder_il == 1 ~ "4. Ölümdən 2 il əvvəl",
+                                        olume_qeder_il == 0 ~ "5. Son il"))
+dt(v10_il)
+
+ggplotly(ggplot(v10_il, aes(dovr, pasiyent_basina)) +
+           geom_col(fill = "darkgreen") +
+           theme_minimal() +
+           labs(title = "Ölümdən əvvəlki illərdə pasiyent başına vizit sayı",
+                x = "Dövr",
+                y = "Pasiyent başına vizit"))
+
+# Son ilin vizitlərinin neçə faizi son aydadır?
+v10 |> filter(olume_qeder_il == 0) |>
+       summarise(son_ay = sum(DEATHDATE - DATE < 30),
+                 son_il = n(),
+                 faiz = round(son_ay / son_il * 100, 1))
+
+```
+
+> **Şərh:** 2016-2017-ci illərdə vəfat etmiş 1 723 pasiyentin ölümdən əvvəlki 5 ili yoxlanıldı. Ölümdən 5 il əvvəldən 2 il əvvələ qədər pasiyent başına ildə 1–2 vizit düşür, yəni bu illərdə vizit sayı demək olar ki, dəyişmir. Son ildə isə bu rəqəm 3-a qalxır, yəni artır. Təcili vizitlərin payı da son ildə iki dəfə artır: əvvəlki illərdə 4.9–5.9%, son ildə 9.9%. Son ilin vizitlərinin 16.3%-i ölümdən əvvəlki son aya düşür. Xəstəxana üçün nəticə: vizitlərin və xüsusən təcili müraciətlərin qəfil artması pasiyentin vəziyyətinin ağırlaşdığına işarədir və belə pasiyentlərə xüsusi diqqət lazımdır.
+
+## Alzheimer: adi və erkən başlanğıclı forma
+
+```{r v11, include=TRUE, message=FALSE, warning=FALSE, echo=TRUE}
+
+# 1. Alzheimer pasiyentləri
+v11 = enc |> filter(grepl("Alzheimer", REASONDESCRIPTION)) |>
+             mutate(nov = ifelse(grepl("early onset", REASONDESCRIPTION),
+                                 "Erkən başlanğıclı", "Adi")) |>
+             group_by(PATIENT, GENDER, nov) |>
+             summarise(ilk_yas = min(visit_age), vizit = n(), .groups = "drop") |>
+             left_join(pat |> select(ID, DEATHDATE), by = c("PATIENT" = "ID")) |>
+             mutate(vefat = !is.na(DEATHDATE))
+
+# 2. Ümumi müqayisə
+v11 |> group_by(nov) |>
+       summarise(pasiyent = n(),
+                 qadin = sum(GENDER == "F"), kisi = sum(GENDER == "M"),
+                 min_yas = min(ilk_yas), median_yas = median(ilk_yas), max_yas = max(ilk_yas),
+                 vefat_faiz = round(mean(vefat) * 100, 1)) |>
+       dt()
+
+# 3. Yaş qrupları
+v11_yas = v11 |> mutate(yas_qrupu = case_when(ilk_yas < 50 ~ "1. <50",
+                                              ilk_yas < 60 ~ "2. 50-59",
+                                              ilk_yas < 70 ~ "3. 60-69",
+                                              ilk_yas < 80 ~ "4. 70-79",
+                                              TRUE ~ "5. 80+")) |>
+                 count(nov, yas_qrupu, name = "pasiyent")
+
+ggplotly(ggplot(v11_yas, aes(yas_qrupu, pasiyent, fill = nov)) +
+           geom_col(position = "dodge") +
+           theme_minimal() +
+           labs(title = "Alzheimer: ilk vizit yaşı", x = "Yaş qrupu", y = "Pasiyent sayı"))
+
+# 4. Vəfat edənlərin ölüm səbəbi (ən çox 3)
+v11 |> filter(vefat) |>
+       left_join(olum_sebebi_1, by = "PATIENT") |>
+       filter(!is.na(olum_sebebi)) |>
+       count(nov, olum_sebebi, name = "olum_sayi") |>
+       group_by(nov) |>
+       mutate(faiz = round(olum_sayi / sum(olum_sayi) * 100, 1)) |>
+       slice_max(olum_sayi, n = 3) |>
+       dt()
+
+
+```
+
+> **Şərh:**Datada 1265 Alzheimer pasiyenti var: 1016 adi, 249 erkən başlanğıclı (ailəvi) forma. Erkən forma orta hesabla 20 il əvvəl başlayır: ilk vizitin median yaşı 61-dir, adi formada isə 81. Erkən formanın əksəriyyəti 50–69 yaşda (217 nəfər), adi formanın hamısı isə (bir nəfərdən başqa) 70 yaşdan sonra başlayır. Adi formada qadınlar daha çoxdur (550 və 466), erkən formada isə cinslər bərabərdir (124 və 125). Hər iki formada ölümün ən çox rast gəlinən səbəbi Alzheimerin özü yox, pnevmoniyadır (~47–48%). Real tibbdə də Alzheimer xəstələri çox vaxt infeksiyalardan, xüsusilə pnevmoniyadan vəfat edirlər.
+
+
+## Pasiyentlər geri qayıdırmı?
+
+```{r v12, include=TRUE, message=FALSE, warning=FALSE, echo=TRUE}
+
+# 1. 7 ildə hər pasiyent neçə dəfə gəlib?
+v12 = enc |> filter(DESCRIPTION != "Death Certification") |>
+             group_by(PATIENT) |>
+             summarise(vizit_sayi = n_distinct(ID), .groups = "drop") |>
+             mutate(qrup = case_when(vizit_sayi == 1 ~ "1. 1 vizit",
+                                     vizit_sayi <= 5 ~ "2. 2-5 vizit",
+                                     vizit_sayi <= 10 ~ "3. 6-10 vizit",
+                                     vizit_sayi <= 20 ~ "4. 11-20 vizit",
+                                     TRUE ~ "5. 20-dən çox")) |>
+             count(qrup, name = "pasiyent_sayi") |>
+             mutate(faiz = round(pasiyent_sayi / sum(pasiyent_sayi) * 100, 1))
+
+dt(v12)
+
+ggplotly(ggplot(v12, aes(qrup, faiz)) +
+           geom_col(fill = "darkblue") +
+           theme_minimal() +
+           labs(title = "7 ildə pasiyentlərin vizit sayı",
+                x = "Vizit sayı", y = "Pasiyentlərin faizi (%)"))
+
+# 2. Bir ildə gələnlərin neçə faizi növbəti ildə də gəlir? (tam illər)
+pas_il = enc |> filter(DESCRIPTION != "Death Certification", year(DATE) >= 2011, year(DATE) <= 2016) |>
+                distinct(PATIENT, il = year(DATE))
+
+v12_qayidis = pas_il |> filter(il <= 2015) |>
+                        left_join(pat |> select(ID, DEATHDATE), by = c("PATIENT" = "ID")) |>
+                        filter(is.na(DEATHDATE) | year(DEATHDATE) > il) |>
+                        left_join(pas_il |> mutate(il = il - 1, novbeti_il = TRUE), by = c("PATIENT", "il")) |>
+                        group_by(il) |>
+                        summarise(pasiyent_sayi = n(),
+                                  qayidan = sum(!is.na(novbeti_il)),
+                                  faiz = round(qayidan / pasiyent_sayi * 100, 1),
+                                  .groups = "drop")
+
+dt(v12_qayidis)
+
+```
+
+> **Şərh:** Pasiyentlərin xəstəxanaya sadiqliyi çox yüksəkdir. 7 ildə cəmi 1 dəfə gələn pasiyentlər yalnız 0,7%-dir (779 nəfər). Pasiyentlərin 40,8%-i 6-10 dəfə, 33%-i 11-20 dəfə, 8,7%-i isə 20 dəfədən çox gəlib. Bir ildə gələn pasiyentlərin 84,3-84,6%-i növbəti ildə də qayıdır (vəfat edənlər çıxılmaqla), bu rəqəm 2011-dən 2015-ə qədər demək olar ki, dəyişmir. Xəstəxana üçün nəticə: pasiyent bazası sabitdir, ona görə vizit sayı da illər üzrə sabit qalır (pr1). Amma hər il eyni 84% real həyat üçün çox ideal görünür, bu da süni məlumatın xüsusiyyəti ola bilər.
+
+## Gündəlik yük: gündə neçə vizit?
+
+```{r v13, include=TRUE, message=FALSE, warning=FALSE, echo=TRUE}
+
+# 1. Hər gün neçə vizit olub (tam illər 2011-2016)
+v13_gun = enc |> filter(DESCRIPTION != "Death Certification", year(DATE) >= 2011, year(DATE) <= 2016) |>
+                 group_by(DATE) |>
+                 summarise(vizit_sayi = n_distinct(ID), .groups = "drop")
+
+summary(v13_gun$vizit_sayi)
+v13_gun |> slice_max(vizit_sayi, n = 1)          # ən yüklü gün
+v13_gun |> slice_min(vizit_sayi, n = 1)          # ən az yüklü gün
+quantile(v13_gun$vizit_sayi, c(0.05, 0.95))      # günlərin 90%-i bu aralıqdadır
+
+ggplotly(ggplot(v13_gun, aes(vizit_sayi)) +
+           geom_histogram(binwidth = 5, fill = "darkblue") +
+           theme_minimal() +
+           labs(title = "Gündəlik vizit sayının paylanması (2011-2016)",
+                x = "Gündə vizit sayı", y = "Gün sayı"))
+
+# 2. Vizit növünə görə gündə orta neçə vizit
+v13 = enc |> filter(DESCRIPTION != "Death Certification", year(DATE) >= 2011, year(DATE) <= 2016) |>
+             mutate(vizit_novu = case_when(grepl("mergency", DESCRIPTION) ~ "Təcili",
+                                           grepl("Prenatal|Obstetric", DESCRIPTION) ~ "Hamiləlik",
+                                           grepl("check-up", DESCRIPTION) ~ "Profilaktik",
+                                           grepl("dmission|Inpatient", DESCRIPTION) ~ "Stasionar",
+                                           grepl("Drug", DESCRIPTION) ~ "Narkotik müalicəsi",
+                                           TRUE ~ "Ambulator")) |>
+             group_by(vizit_novu) |>
+             summarise(vizit_sayi = n_distinct(ID), .groups = "drop") |>
+             mutate(gunde_orta = round(vizit_sayi / nrow(v13_gun), 1)) |>
+             arrange(desc(gunde_orta))
+
+dt(v13)
+
+```
+
+> **Şərh:** 2011-2016-cı illərdə xəstəxanaya gündə orta hesabla 489 vizit olub. Ən az yüklü gün 24.01.2015 (401 vizit), ən çox yüklü gün isə 28.10.2016 (579 vizit) olub. Günlərin 90%-ində vizit sayı 445 ilə 535 arasındadır, yəni gündəlik yük çox sabitdir. Vizit növlərinə görə gündə orta hesabla 402 ambulator, 30 hamiləlik, 25 təcili, 22 profilaktik, 8 narkotik müalicəsi və 2-3 stasionar vizit olur. Xəstəxana üçün nəticə: personalı hər gün təxminən 490 vizitə, təcili şöbəni isə gündə təxminən 25 pasiyentə görə planlaşdırmaq olar. Həftəsonu və mövsüm fərqi olmadığı üçün (a11) yük il boyu bərabər paylanır.
+
+## Narkotik dozası: müalicə proqramı işləyirmi?
+
+```{r v14, include=TRUE, message=FALSE, warning=FALSE, echo=TRUE}
+
+# 1. Narkotik dozası ilə gələn pasiyentlər: ilk doza tarixi və neçə dəfə doza
+doza = enc |> filter(REASONDESCRIPTION == "Drug overdose") |>
+              group_by(PATIENT) |>
+              summarise(ilk_doza = min(DATE), doza_sayi = n_distinct(ID), ilk_yas = min(visit_age), .groups = "drop")
+
+# 2. İlk dozadan sonra asılılıq müalicəsi seansları
+terapiya = enc |> filter(DESCRIPTION %in% c("Drug addiction therapy", "Drug rehabilitation and detoxification")) |>
+                  inner_join(doza |> select(PATIENT, ilk_doza), by = "PATIENT") |>
+                  filter(DATE >= ilk_doza) |>
+                  group_by(PATIENT) |>
+                  summarise(seans_sayi = n_distinct(ID), .groups = "drop")
+
+v14 = doza |> left_join(terapiya, by = "PATIENT") |>
+              mutate(seans_sayi = ifelse(is.na(seans_sayi), 0, seans_sayi),
+                     mualice = seans_sayi > 0) |>
+              left_join(pat |> select(ID, DEATHDATE), by = c("PATIENT" = "ID")) |>
+              mutate(vefat = !is.na(DEATHDATE))
+
+# 3. Ümumi nəticə
+v14 |> summarise(pasiyent = n(),
+                 mualice_alan = sum(mualice),
+                 mualice_faiz = round(mean(mualice) * 100, 1),
+                 median_seans = median(seans_sayi[mualice]),
+                 tekrar_doza = sum(doza_sayi > 1),
+                 tekrar_faiz = round(mean(doza_sayi > 1) * 100, 1),
+                 vefat_eden = sum(vefat),
+                 vefat_faiz = round(mean(vefat) * 100, 1)) |>
+       dt()
+
+# 4. İlk doza yaşına görə
+v14_yas = v14 |> filter(!is.na(ilk_yas)) |>
+                 mutate(yas_qrupu = case_when(ilk_yas < 18 ~ "1. <18",
+                                              ilk_yas < 40 ~ "2. 18-39",
+                                              ilk_yas < 65 ~ "3. 40-64",
+                                              TRUE ~ "4. 65+")) |>
+                 count(yas_qrupu, name = "pasiyent")
+
+ggplotly(ggplot(v14_yas, aes(yas_qrupu, pasiyent)) +
+           geom_col(fill = "darkred") +
+           theme_minimal() +
+           labs(title = "Narkotik dozası: ilk doza yaşı", x = "Yaş qrupu", y = "Pasiyent sayı"))
+
+# 5. Vəfat edənlərin ölüm səbəbi (ən çox 5)
+v14 |> filter(vefat) |>
+       left_join(olum_sebebi_1, by = "PATIENT") |>
+       filter(!is.na(olum_sebebi)) |>
+       count(olum_sebebi, name = "olum_sayi", sort = TRUE) |>
+       head(5) |>
+       dt()
+
+```
+
+> **Şərh:** Datada "narkotik istifadə edir" adlı ayrıca sütun yoxdur, ona görə burada bütün narkotik istifadəçiləri yox, yalnız dozaya görə xəstəxanaya düşənlər təhlil olunub. Asılılıq müalicəsi alanlar cəmi 1 079 nəfərdir, onlardan 191-i heç vaxt doza ilə gəlməyib; yəni datada görünən istifadəçilər təxminən 1 099 nəfərdir. Narkotikin həddindən artıq dozası ilə 908 pasiyent müraciət edib. Onların 860-ı (94,7%) ilk dozadan sonra asılılıq müalicəsinə başlayıb və median 13 seans alıb. Yəni xəstəxanada doza ilə gələnləri müalicə proqramına yönəltmək demək olar ki, həmişə baş verir. Amma pasiyentlərin 61,9%-i (562 nəfər) dozanı təkrar alıb, 112 nəfər (12,3%) isə vəfat edib. Ölüm səbəbi məlum olanlar arasında 1-ci yerdə məhz narkotik zəhərlənməsidir (28 nəfər). Qeyri-adi fakt: doza ilə gələnlərin çoxu 40-64 (412 nəfər) və 65+ (275 nəfər) yaşdadır, 18 yaşdan kiçik isə cəmi 16 nəfərdir. Real həyatda narkotik dozası əsasən gənclərdə olur, bu da süni məlumatın izi ola bilər (v7-də də narkotik müalicəsi ən çox yaşlılarda görünürdü). Xəstəxana üçün nəticə: müalicə proqramı əhatə baxımından işləyir, amma təkrar doza faizi yüksəkdir, ona görə müalicədən sonra uzunmüddətli nəzarət lazımdır.
+
+## Ölçmələr
+
+
+> 1. Böyük pasiyentlərin (18+) əsas klinik göstəriciləri
+
+```{r m1, include=TRUE, message=FALSE, warning=FALSE, echo=TRUE}
+
+m1_long = melt(as.data.table(olcme_wide |> filter(visit_age >= 18) |>
+                                           select(ENCOUNTER, bmi, systolic, diastolic, hba1c, cholesterol)),
+               id.vars = "ENCOUNTER", variable.name = "gosterici", value.name = "deyer", na.rm = TRUE)
+
+m1 = m1_long |> group_by(gosterici) |>
+                summarise(olcme_sayi = n(),
+                          orta = round(mean(deyer), 1),
+                          median = round(median(deyer), 1),
+                          Q1 = round(quantile(deyer, 0.25), 1),
+                          Q3 = round(quantile(deyer, 0.75), 1),
+                          min = min(deyer),
+                          max = max(deyer),
+                          .groups = "drop")
+dt(m1)
+
+rm(m1_long)
+
+
+```
+
+> **Şərh:** 18 yaşdan böyük pasiyentlərdə median BMI 33.8-dir, yəni böyüklərin yarıdan çoxu piylənmə həddindən (BMI ≥ 30) yuxarıdır. Median təzyiq 129/84-dür, bu normanın yuxarı sərhədinə yaxındır, Q3 isə 152/96-dır: pasiyentlərin dörddə biri hipertoniya səviyyəsindədir. Median HbA1c 6.1%-dir (prediabet səviyyəsi ise 5.7–6.4%-dir), xolesterin isə normaldır (median 184, norma < 200). Ümumilikdə pasiyentlərin əsas problemi artıq çəki və yüksək təzyiqdir. Cədvəldə anomaliyalar da görünür: HbA1c-nin minimumu mənfidir (−0.9), sistolik təzyiq heç vaxt 100-dən, diastolik isə 70-dən aşağı deyil .
+
+
+> 2. Yaş qruplarına görə xəstəliklərin yayılması (18+)
+
+```{r m2, include=TRUE, message=FALSE, warning=FALSE, echo=TRUE}
+
+m2 = olcme_wide |> filter(visit_age >= 18) |>
+                   group_by(visit_age_cat) |>
+                   summarise(piylenme = round(mean(bmi >= 30, na.rm = TRUE) * 100, 1),
+                             hipertoniya = round(mean(systolic >= 140 | diastolic >= 90, na.rm = TRUE) * 100, 1),
+                             diabet = round(mean(hba1c >= 6.5, na.rm = TRUE) * 100, 1),
+                             yuksek_xolesterin = round(mean(cholesterol >= 240, na.rm = TRUE) * 100, 1),
+                             .groups = "drop")
+dt(m2)
+
+m2_long = melt(as.data.table(m2), id.vars = "visit_age_cat",
+               variable.name = "xestelik", value.name = "faiz")
+
+ggplotly(ggplot(m2_long, aes(visit_age_cat, faiz, fill = xestelik)) +
+           geom_col(position = "dodge") +
+           theme_minimal() +
+           labs(title = "Yaş qruplarına görə xəstəliklərin yayılması (%)",
+                x = "Vizit zamanı yaş qrupu",
+                y = "Faiz",
+                fill = "Xəstəlik"))
+
+```
+
+> **Şərh:** 18 yaşdan böyük pasiyentlərdə ən çox yayılmış problem piylənmədir. Piylənmə ən çox orta yaşda (96.3%), sonra yaşlılarda (57.5%) və gənclərdə (24.3%) müşahidə olunur. Hipertoniya bütün böyük yaş qruplarında təxminən eynidir (28–33%), yəni hər üç vizitdən birində təzyiq normadan yüksəkdir. Diabet gənclərdə (14.9%) və orta yaşda (13.7%) daha çox, yaşlılarda isə az (4.4%) görünür. Yüksək ümumi xolesterin ən çox orta yaşda (11.7%) rast gəlinir, gənclərdə isə demək olar ki, yoxdur (1.3%). Ümumilikdə ən çox risk orta yaş qrupundadır, çünki bu qrupda bütün dörd göstərici yüksəkdir. Xəstəxana üçün nəticə: təzyiq bütün yaşlarda hər vizitdə ölçülməli, orta yaşlılar üçün isə çəki və xolesterin nəzarəti proqramları təşkil edilməlidir.
+
+
+> 3. Hər yaşda piylənmə və hipertoniya (18–90 yaş)
+
+```{r m3, include=TRUE, message=FALSE, warning=FALSE, echo=TRUE}
+
+m3 = olcme_wide |> filter(visit_age >= 18, visit_age <= 90) |>
+                   group_by(visit_age) |>
+                   summarise(vizit_sayi = n(),
+                             piylenme = round(mean(bmi >= 30, na.rm = TRUE) * 100, 1),
+                             hipertoniya = round(mean(systolic >= 140 | diastolic >= 90, na.rm = TRUE) * 100, 1),
+                             .groups = "drop")
+dt(m3)
+
+m3_long = melt(as.data.table(m3), id.vars = "visit_age",
+               measure.vars = c("piylenme", "hipertoniya"),
+               variable.name = "xestelik", value.name = "faiz")
+
+ggplotly(ggplot(m3_long, aes(visit_age, faiz, color = xestelik)) +
+           geom_line() +
+           theme_minimal() +
+           labs(title = "Yaşa görə piylənmə və hipertoniya (%)",
+                x = "Vizit zamanı yaş",
+                y = "Faiz",
+                color = "Xəstəlik"))
+
+```
+
+> **Şərh:** Hər yaşa ayrıca baxanda piylənmənin yaşla necə dəyişdiyi aydın görünür. 20 yaşda vizitlərin cəmi 8.2%-ində piylənmə var, 30 yaşda 28.6%, 40 yaşda 77.5%, 50–60 yaşlarda isə təxminən 98%-ə çatır. 65 yaşdan sonra piylənmə yenidən azalır: 75 yaşda 47.4%, 90 yaşda 9.1%. Hipertoniya isə yaşdan asılı olmayaraq 19 yaşdan 90 yaşa qədər təxminən eyni səviyyədə qalır (27–34%). Xəstəxana üçün nəticə: piylənmənin ən sürətlə artdığı yaş 30–45-dir, ona görə çəki nəzarəti proqramlarını məhz bu yaşda başlamaq daha effektiv olar.
+
+
+# Anomaliyalar
+
+
+## Kiçik irq qrupu: native
+
+```{r a1, include=TRUE, message=FALSE, warning=FALSE, echo=TRUE}
+
+a1 = pat |> group_by(RACE) |> summarise(pat_count = n_distinct(ID), .groups = "drop") |> arrange(pat_count)
+
+dt(a1)
+
+```
+
+> **Şərh** "native" irqində cəmi 12 pasiyent var (0,009%). Bu qrup məlumatlarda kifayət qədər təmsil olunmayıb, buna görə onun üzrə statistik nəticə çıxarmaq düzgün deyil.
+
+
+## Tarix anomaliyaları
+
+```{r a2, include=TRUE, message=FALSE, warning=FALSE, echo=TRUE}
+
+range(enc$DATE)
+
+range(enc$DATE[enc$DESCRIPTION != "Death Certification"])
+
+enc |> filter(year(DATE) < 2010) |> count(DESCRIPTION)
+
+```
+
+> **Şərh:** Vizitlərin tarixi 1913-cü ildən başlayır, ama real vizitlər yalnız 24.05.2010 – 24.05.2017 tarixləri arasındadır. 2010-cu ildən əvvəlki 10 900 qeydin hamısı "Death Certification"dır, yəni elektron sistem yaranmamışdan əvvəl ölmüş insanların ölüm qeydləridir. Bundan başqa, 2010 və 2017-ci illər natamamdır (məlumat may ayında başlayır və may ayında bitir), ona görə bu illərdə vizit sayı az görünür. Proqnozda tam illər (2011–2016) istifadə olunacaq.
+
+
+## Pasiyentlər cədvəlində olmayan vizitlər
+
+```{r a3, include=TRUE, message=FALSE, warning=FALSE, echo=TRUE}
+
+sum(is.na(enc$BIRTHDATE))
+
+n_distinct(enc$PATIENT[is.na(enc$BIRTHDATE)])
+
+```
+
+> **Şərh:** 2 620 vizit (260 pasiyent) patients cədvəlində olmayan pasiyentlərə aiddir. Bu pasiyentlərin yaşı, cinsi və irqi məlum deyil, ona görə yaş və cins üzrə təhlillərdə nəzərə alınmayıb. Bu, ümumi vizitlərin cəmi 0.2%-idir və nəticələrə ciddi təsir etmir.
+
+
+## Ölümdən sonrakı vizitlər
+
+```{r a4, include=TRUE, message=FALSE, warning=FALSE, echo=TRUE}
+
+a4 = enc |> left_join(pat |> select(ID, DEATHDATE), by = c("PATIENT" = "ID")) |>
+            filter(!is.na(DEATHDATE), DATE > DEATHDATE)
+
+nrow(a4)
+
+a4 |> count(DESCRIPTION)
+
+# Ölüm sənədinin tarixi ölüm tarixi ilə üst-üstə düşürmü?
+a4_1 = enc |> filter(DESCRIPTION == "Death Certification") |>
+              left_join(pat |> select(ID, DEATHDATE), by = c("PATIENT" = "ID")) |>
+              filter(DATE != DEATHDATE) |>
+              mutate(ferq_gun = as.numeric(DATE - DEATHDATE))
+
+nrow(a4_1)                 # tarixi fərqli olan qeydlər
+sum(a4_1$ferq_gun < 0)     # ölümdən əvvəl yazılan sənədlər
+summary(a4_1$ferq_gun)     # fərq, gün
+
+```
+
+> **Şərh:** 115 pasiyentin ölüm tarixindən sonra qeydi var. Bunların 110-u "Death Certification"dır, 5 qeyd isə real vizitdir (3 təcili yardım, 1 simptom, 1 ambulator). Ölmüş insanın həkimə gəlməsi mümkün deyil. Ölüm sənədlərinin tarixi də şübhəlidir: 121 halda sənədin tarixi ölüm tarixi ilə üst-üstə düşmür. Median fərq 310 gün (təxminən 10 ay), maksimum 2 829 gün (7,7 il) təşkil edir, 11 halda isə sənəd hətta ölümdən əvvəl yazılıb. Yəni patients və encounters cədvəllərində ölüm tarixləri bir-biri ilə uyğun gəlmir.
+
+
+## Ölüm səbəbi: encounters-də yoxdur, observations-da qismən var
+
+```{r a5, include=TRUE, message=FALSE, warning=FALSE, echo=TRUE}
+
+# 1. Encounters: ölüm sənədlərində səbəb yazılıbmı?
+enc |> filter(DESCRIPTION == "Death Certification") |> count(is.na(REASONDESCRIPTION))
+
+# 2. Observations: neçə vəfat etmiş pasiyentin ölüm səbəbi tapıldı?
+n_distinct(p6$PATIENT)
+sum(pat$status == "dead")
+round(n_distinct(p6$PATIENT) / sum(pat$status == "dead") * 100, 1)
+
+```
+
+> **Şərh:** 14 171 "Death Certification" qeydinin heç birində ölüm səbəbi göstərilməyib. Ölüm səbəbləri gözlənilən yerdə (encounters) deyil, observations cədvəlində tapıldı: ölüm günü qeyd olunmuş xəstəliklər (infarkt, insult, xərçəng və s.) kimi (p6). Lakin bu da tam deyil: səbəb yalnız 13 959 pasiyent üçün (bütün ölümlərin 42.2%-i) məlumdur, 57.8%-in ölüm səbəbi heç bir cədvəldə yoxdur. Buna görə p6-nın nəticələri ölümlərin yalnız bir hissəsini təsvir edir.
+
+## Hamiləlik yaşında anomaliyalar
+
+```{r a6, include=TRUE, message=FALSE, warning=FALSE, echo=TRUE}
+
+# 1. 22-28 yaşlarda hamilə qadınların sayı
+v4 |> filter(hamile_yas >= 22, hamile_yas <= 28)
+
+# 2. 45 yaşdan böyük hamilə qadınlar
+sum(hamile$hamile_yas >= 45)
+round(sum(hamile$hamile_yas >= 45) / nrow(hamile) * 100, 1)
+
+# 3. Bir qadının hamiləliyə görə vizit sayı
+summary(hamile$vizit_sayi)
+hamile |> slice_max(vizit_sayi, n = 3)
+
+```
+
+> **Şərh:** Hamiləlik məlumatlarında 3 anomaliya müşahidə olunur. 1) 24 yaşda 370 qadın, 25 yaşda isə birdən 710 (2 dəfə çox), 26 yaşda 801, 27 yaşda yenə 371 qadın var. Real həyatda say yaşdan yaşa tədricən dəyişir, belə kəskin sıçrayış süni (sintetik) məlumatın izidir. 2) 45 yaşdan böyük 665 qadın (7.0%) hamilə olub, 45–50 yaşlarda hər yaşda 100-dən çox qadın var. Real həyatda 45 yaşdan sonra hamiləlik çox nadirdir, bu rəqəm qeyri-realdır. 3) Bir qadın orta hesabla 9 dəfə müraciət edir, bu normaldır, amma bəzi qadınlar 44–47 dəfə gəlib. Bu, ya çox ağır keçən hamiləlikdir, ya da məlumat səhvidir. Bu qeydlər silinmədi, amma hamiləlik yaşı üzrə nəticələri ehtiyatla qəbul etmək lazımdır.
+
+
+
+## Ölüm sənədi olmayan vəfat etmiş pasiyentlər
+
+```{r a7, include=TRUE, message=FALSE, warning=FALSE, echo=TRUE}
+
+olum_senedi = enc |> filter(DESCRIPTION == "Death Certification") |>
+                     distinct(PATIENT)
+
+a7 = pat |> filter(status == "dead") |>
+            mutate(sened_var = ID %in% olum_senedi$PATIENT)
+
+table(a7$sened_var)
+round(sum(!a7$sened_var) / nrow(a7) * 100, 1)
+
+```
+
+> **Şərh:** Patients cədvəlində 33 074 vəfat etmiş pasiyent var, amma onlardan yalnız 14 069-nun encounters cədvəlində ölüm sənədi (Death Certification) qeydi var. 19 005 pasiyentin (57.5%) ölüm sənədi yoxdur. Yəni ölüm haqqında məlumat iki cədvəldə uyğun gəlmir. Buna görə ölüm təhlillərində (p3, p4, p5) encounters yox, patients cədvəlindəki DEATHDATE istifadə olunub.
+
+## Ürək xəstəliklərindən ölümdə cins fərqi şişirdilib
+
+```{r a8, include=TRUE, message=FALSE, warning=FALSE, echo=TRUE}
+
+a8 = p6_cins_wide |> filter(sebeb %in% c("İnfarkt", "Ürəyin dayanması", "Ağciyər xərçəngi", "İnsult")) |>
+                     mutate(kisi_qadin_nisbeti = round(M / F, 1)) |>
+                     select(sebeb, F, M, kisi_qadin_nisbeti)
+dt(a8)
+
+```
+
+> **Şərh:** İnsultda kişi və qadın ölüm sayı bərabərdir (1.0), ağciyər xərçəngində kişilər 1.4 dəfə çox ölür. Bu iki nəticə real həyata uyğundur. Lakin infarktda kişilər 5.4 dəfə, ürəyin dayanmasında isə 6 dəfə çox ölür, real həyatda isə bu fərq təxminən 2 dəfədir. Yəni ürək xəstəliklərində cins fərqi süni məlumatda həddindən artıq böyük verilib, bu nəticəyə ehtiyatla yanaşmaq lazımdır.
+
+## Ölçmələrdə anomaliyalar
+
+```{r a9, include=TRUE, message=FALSE, warning=FALSE, echo=TRUE}
+
+# 1. HbA1c: mənfi və çox aşağı dəyərlər
+olcme_wide |> filter(hba1c < 0) |> summarise(vizit_sayi = n(), pas_sayi = n_distinct(PATIENT))
+sum(olcme_wide$hba1c < 4, na.rm = TRUE)
+
+# 2. Təzyiqin sərhədləri
+range(olcme_wide$systolic, na.rm = TRUE)
+range(olcme_wide$diastolic, na.rm = TRUE)
+
+# 3. Sistolik təzyiqin paylanması
+a9 = olcme_wide |> filter(!is.na(systolic), systolic == round(systolic)) |>
+                   group_by(systolic) |>
+                   summarise(vizit_sayi = n(), .groups = "drop")
+
+ggplotly(ggplot(a9, aes(systolic, vizit_sayi)) +
+           geom_col(fill = "steelblue") +
+           theme_minimal() +
+           labs(title = "Sistolik təzyiqin paylanması",
+                x = "Sistolik təzyiq (mmHg)",
+                y = "Vizit sayı"))
+
+# 4. Körpələrdə təzyiq
+olcme_wide |> filter(visit_age_cat == "1. Körpə (0)") |>
+              summarise(systolic = median(systolic, na.rm = TRUE),
+                        diastolic = median(diastolic, na.rm = TRUE))
+
+```
+
+> **Şərh:** Ölçmələrdə bir neçə anomaliya müşahidə olunur. 1) HbA1c 55 vizitdə (17 pasiyent) mənfidir. Qanda şəkər mənfi ola bilməz bu məlumat səhvidir. Bundan başqa, 6 030 vizitdə HbA1c 4%-dən aşağıdır, bu da real həyatda demək olar ki, rast gəlinmir. 2) Sistolik təzyiq heç vaxt 100-dən, diastolik isə 70-dən aşağı deyil, yəni məlumatlarda aşağı təzyiq ümumiyyətlə yoxdur. 3) Qrafikdə görünür ki, 100–139 arası hər təzyiq dəyəri bərabər sayda (təxminən 11 700 dəfə) təkrarlanır, 140-da isə say birdən 6 dəfə azalır. Real həyatda təzyiq tədricən paylanır, belə düz xətt və kəskin pillə süni (sintetik) məlumatın izidir. 4) Körpələrdə median təzyiq 119/80-dir, real həyatda isə körpələrdə təzyiq təxminən 80/50 olur. 
+
+## Piylənmə və diabet üzrə qeyri-real nəticələr
+
+```{r a10, include=TRUE, message=FALSE, warning=FALSE, echo=TRUE}
+
+# 1. m2-dəki problemli nəticələr
+m2 |> select(visit_age_cat, piylenme, diabet)
+
+# 2. Piylənməyə görə müraciət edən varmı?
+sum(grepl("besity", enc$REASONDESCRIPTION))
+
+# 3. 40-64 yaşda BMI hansı vizitlərdə ölçülüb?
+olcme_wide |> filter(visit_age_cat == "4. Orta yaş (40-64)", !is.na(bmi)) |>
+              left_join(enc |> select(ID, DESCRIPTION), by = c("ENCOUNTER" = "ID")) |>
+              count(DESCRIPTION, sort = TRUE) |>
+              mutate(faiz = round(n / sum(n) * 100, 1))
+
+```
+
+> **Şərh:** m2-də iki nəticə real həyata uyğun deyil. 1) Orta yaşlı (40–64) pasiyentlərin vizitlərinin 96.3%-ində piylənmə var. Xəstəxana məlumatında şikayəti olan insanlar olduğu üçün bu göstərici ümumi əhalidən yüksək ola bilər. Lakin yoxlama göstərdi ki, heç bir pasiyent piylənməyə görə müraciət etməyib, 40–64 yaşda BMI ölçmələrinin 98.9%-i isə adi ambulator vizitlərdə, rutin olaraq aparılıb. Yəni yüksək faizi "piylənməsi olanlar xəstəxanaya daha çox gəlir" ilə izah etmək olmur. Bundan başqa, piylənmə gənclərdə 24.3%, orta yaşda 96.3%, yaşlılarda isə yenidən 57.5%-dir, belə kəskin dəyişiklik də real deyil. 2) Diabet yaşla artmalıdır, bizim məlumatlarda isə əksinədir: gənclərdə 14.9%, yaşlılarda cəmi 4.4%. Bunu da xəstəxana seçimi ilə izah etmək olmur. Bu nəticələr süni (sintetik) məlumatın izidir, ona görə piylənmə və diabet üzrə nəticələrə ehtiyatla yanaşmaq lazımdır.3) m3-də görünür ki, hipertoniya 18 yaşa qədər demək olar ki, yoxdur (0.01%), 18 yaşda 15%, 19 yaşda isə birdən 30%-ə qalxır və 90 yaşa qədər dəyişmir. Real həyatda təzyiq yaşla tədricən artır.
+
+## Vizitlər həftənin günləri üzrə bərabər paylanıb
+
+```{r a11, include=TRUE, message=FALSE, warning=FALSE, echo=TRUE}
+a11 = enc |> filter(DESCRIPTION != "Death Certification", year(DATE) >= 2011, year(DATE) <= 2016) |>
+             mutate(hefte_gunu = case_when(wday(DATE, week_start = 1) == 1 ~ "1. Bazar ertəsi",
+                                           wday(DATE, week_start = 1) == 2 ~ "2. Çərşənbə axşamı",
+                                           wday(DATE, week_start = 1) == 3 ~ "3. Çərşənbə",
+                                           wday(DATE, week_start = 1) == 4 ~ "4. Cümə axşamı",
+                                           wday(DATE, week_start = 1) == 5 ~ "5. Cümə",
+                                           wday(DATE, week_start = 1) == 6 ~ "6. Şənbə",
+                                           wday(DATE, week_start = 1) == 7 ~ "7. Bazar"),
+                    vizit_novu = case_when(grepl("mergency", DESCRIPTION) ~ "Təcili",
+                                           grepl("Prenatal|Obstetric", DESCRIPTION) ~ "Hamiləlik",
+                                           grepl("check-up", DESCRIPTION) ~ "Profilaktik",
+                                           TRUE ~ "Digər")) |>
+             group_by(vizit_novu, hefte_gunu) |>
+             summarise(vizit_sayi = n_distinct(ID), .groups = "drop") |>
+             group_by(vizit_novu) |>
+             mutate(faiz = round(vizit_sayi / sum(vizit_sayi) * 100, 1)) |>
+             ungroup()
+
+dcast(as.data.table(a11), vizit_novu ~ hefte_gunu, value.var = "faiz")
+
+ggplotly(ggplot(a11, aes(hefte_gunu, faiz, fill = vizit_novu)) +
+           geom_col(position = "dodge") +
+           theme_minimal() +
+           labs(title = "Həftənin günlərinə görə vizitlər (%)",
+                x = "Həftənin günü",
+                y = "Faiz",
+                fill = "Vizit növü"))
+
+# Fevral: gündə neçə vizit?
+enc |> filter(DESCRIPTION != "Death Certification", year(DATE) >= 2011, year(DATE) <= 2016) |>
+       group_by(ay = month(DATE)) |>
+       summarise(gunde_vizit = round(n_distinct(ID) / n_distinct(DATE)), .groups = "drop")
+```
+
+> **Şərh:** 2011–2016-cı illərdə vizitlər həftənin bütün günlərinə bərabər bölünür: hər gün təxminən 14.3% (1/7), şənbə və bazar da daxil olmaqla. Bu, bütün vizit növlərində eynidir, hətta planlı profilaktik müayinələrdə də (check-up). Real xəstəxanada təcili müraciətlər hər gün ola bilər, amma planlı müayinələr əsasən iş günlərində aparılır və həftəsonu xeyli az olur. Ona görə bu bərabər paylanma süni məlumatın izidir. Aylar üzrə də mövsümilik yoxdur: fevralda vizit sayı az görünsə də, bu, ayın qısa olmasındandır, gündəlik vizit sayı bütün aylarda təxminən eynidir (483–494).
+
+
+# Proqnoz və Fərziyyələr
+
+```{r pr1, include=TRUE, message=FALSE, warning=FALSE, echo=TRUE}
+
+# Ancaq tam illər:2011-2016
+prognoz_data=v1 |> filter(il>=2011,il<=2016)
+
+# Korrelasiya
+cor(prognoz_data$il,prognoz_data$vizit_sayi)
+ggplot(prognoz_data,aes(il,vizit_sayi))+geom_point()
+
+# Model
+model=lm(vizit_sayi ~ il,data = prognoz_data)
+summary(model)
+
+# Orta səviyyə, yəni hər il stabil rəqəm
+round(mean(prognoz_data$vizit_sayi),2)
+
+# Proqnoz
+gelecek = data.frame( il = c(2017, 2018, 2019)) |> mutate(vizit_sayi = round(predict(model,data.frame(il=il))),nov = "Proqnoz")
+ 
+gelecek
+
+# Yoxlama: 2017-nin 144 gününü tam ilə çeviririk
+round(v1$vizit_sayi[v1$il == 2017] / 144 * 365)
+
+#  Yoxlama bütöv illə: model 2011-2015 ilə qurulur, 2016-nı proqnozlaşdırır
+model_test = lm(vizit_sayi ~ il, data = prognoz_data |> filter(il <= 2015))
+round(predict(model_test, data.frame(il = 2016)))   
+prognoz_data$vizit_sayi[prognoz_data$il == 2016]   
+
+#  Qrafik: real + proqnoz
+qrafik = prognoz_data |> select(il, vizit_sayi) |> mutate(nov = "Real") |> bind_rows(gelecek)
+ggplotly(ggplot(qrafik, aes(il, vizit_sayi, color = nov)) +
+           geom_line() + geom_point(size = 2) +
+           expand_limits(y = 0) +
+           theme_minimal() +
+           labs(title = "İllik vizit sayı: real və proqnoz",
+                x = "İl", y = "Vizit sayı"))
+
+
+```
+
+> **Şərh:**  Proqnoz üçün yalniz tam illər götürülub (2011-2016), çünki 2010 və 2017-ci illərin datasi natamamdir. 2017-ni daxil edəndə korrelyasiya -0,6 çixirdi, çünki natamam il xətti aşaği çəkirdi. İl və vizit sayi arasinda əlaqə 0,51-dir. Modelə görə hər il ortalama 183 vizit artir, lakin p = 0,306, yəni 5%-dən yuxaridir, ona görə H0-dan imtina etmirik: artim statistik əhəmiyyətli deyil. Standart error təxminimiz ilə demək olar ki bərabərdir, yəni t-value 1-ə yaxindir. R^2 = 0,26 (Adjusted R^2 təxmini 0,06), yəni modelimiz zəifdir: il vizit sayini demək olar ki izah etmir. Bu modelin pis olduğunu yox, xəstəxananin yükünün sabit olduğunu göstərir. Proqnozun əsas hissəsi illik orta səviyyədir (təxmini 179 min vizit), artim hissəsi cəmi 0,1%-dir. 2017-2019 üçün proqnoz 179 202, 179 385 və 179 567 vizitdir.Yoxlama: modeli bütöv il ilə  yoxladiq, 2011-2015 datasi ilə qurulan model 2016 üçün 179 336 vizit proqnoz etdi, real isə 179 612 olub. Fərq cəmi 276 vizitdir (0,15%). Nəticə: xəstəxananin illik vizit sayi sabitdir və yaxin illərdə də təxmini 179 000 vizit gözlənilir.
+
+## Ölüm sayının proqnozu
+
+**H0:** İl ölüm sayına təsir etmir .
+**H1:** Ölüm sayı illər üzrə dəyişir.
+
+```{r pr2, include=TRUE, message=FALSE, warning=FALSE, echo=TRUE}
+
+# 1. Data: hər il neçə ölüm (yalnız tam illər)
+olum_il = pat |> filter(!is.na(DEATHDATE)) |>
+                 mutate(il = year(DEATHDATE)) |>
+                 count(il, name = "olum_sayi")
+
+prognoz_olum = olum_il |> filter(il >= 2011, il <= 2016)
+prognoz_olum
+
+#  Korrelyasiya
+cor(prognoz_olum$il, prognoz_olum$olum_sayi)
+
+# Model
+model_olum = lm(olum_sayi ~ il, data = prognoz_olum)
+summary(model_olum)
+
+#  Proqnoz: 2017-2019
+gelecek_olum = data.frame(il = c(2017, 2018, 2019)) |>
+               mutate(olum_sayi = round(predict(model_olum, data.frame(il = il))),
+                      nov = "Proqnoz")
+gelecek_olum
+
+#  Yoxlama bütöv illə: model 2011-2015 ilə qurulur, 2016-nı proqnozlaşdırır
+model_olum_test = lm(olum_sayi ~ il, data = prognoz_olum |> filter(il <= 2015))
+round(predict(model_olum_test, data.frame(il = 2016)))   
+prognoz_olum$olum_sayi[prognoz_olum$il == 2016]         
+
+#  2017: eyni dövrlə müqayisə (1 yanvar - 24 may)
+pat |> filter(!is.na(DEATHDATE), yday(DEATHDATE) <= 144, year(DEATHDATE) >= 2011) |>
+       count(il = year(DEATHDATE), name = "olum_ilk_144_gun")
+
+#  Pasiyentlər yaşlanir? 65+ yaşlilarin vizitlərdə payi və ölənlərin orta yaşi
+enc |> filter(year(DATE) >= 2011, year(DATE) <= 2016) |>
+       group_by(il = year(DATE)) |>
+       summarise(pasiyent = n_distinct(PATIENT),
+                 yas65_faiz = round(mean(visit_age >= 65, na.rm = TRUE) * 100, 1))
+
+pat |> filter(!is.na(DEATHDATE), year(DEATHDATE) >= 2011, year(DEATHDATE) <= 2016) |>
+       group_by(il = year(DEATHDATE)) |>
+       summarise(olum_orta_yas = round(mean(year(DEATHDATE) - year(BIRTHDATE)), 1))
+
+#  Qrafik
+qrafik_olum = prognoz_olum |> mutate(nov = "Real") |> bind_rows(gelecek_olum)
+
+ggplotly(ggplot(qrafik_olum, aes(il, olum_sayi, color = nov)) +
+           geom_line() + geom_point(size = 2) +
+           scale_x_continuous(breaks = 2011:2019) +
+           expand_limits(y = 0) +
+           theme_minimal() +
+           labs(title = "İllik ölüm sayı: real və proqnoz",
+                x = "İl", y = "Ölüm sayı", color = ""))
+
+```
+> **Şərh:** Proqnoz üçün yalniz tam illər götürülub (2011-2016), çünki 2010 və 2017-ci illərin datasi natamamdir. 2011-2016-da illik ölüm sayi 1090-dan 1252-yə qədər artib. İl və ölüm sayi arasinda əlaqə 0,98-dir. Modelimizə görə hər il təxmini 31 ölüm artir. p = 0,0003, yəni 0,05-dən çox kiçikdir, ona görə H0-dan imtina edirik: artim statistik əhəmiyyətlidir. Standart error təxminimizdən çox aşağidir, ona görə t-value 11,33-dür. R^2 = 0,97, bu da deməkdir ki modelimiz çox güclüdür: il ölüm sayinin dəyişməsinin 97%-ni izah edir. Yoxlama: 2011-2015 datasi ilə qurulan model 2016 üçün 1244 ölüm proqnoz etdi, real isə 1252 olub. Fərq cəmi 8 ölümdür (0,6%), amma tibbdə hətta kiçik fərq də vacibdir, çünki söhbət insan həyatindan gedir. Proqnoz: 2017-də 1280, 2018-də 1311 və 2019-da 1343 ölüm gözlənilir. Lakin 2017-nin ilk 144 günündə 472 ölüm olub, 2016-nin eyni dövründə isə 494, yəni 2017-də artim yavaşlaya bilər. Vizit sayi sabit olduğu halda (pr1) ölüm sayinin artmasi pasiyentlərin yaşlandiğini göstərir: pasiyent sayi təxmini 84 min səviyyəsində qalir, amma 65+ yaşlilarin vizitlərdə payi 2011-də 11,7%-dən 2016-da 13,7%-ə qalxib, ölənlərin orta yaşi isə 65,2-dən 67,5-ə. Nəticə: xəstəxanaya gələnlərin sayi dəyişmir, amma ölüm sayi hər il artir. Ona görə xəstəxana yaşlilara qulluq, xroniki xəstəliklərin (ağciyər xərçəngi, infarkt) erkən aşkarlanmasi  xidmətlərini gücləndirməlidir.
+
+## ARIMA ilə aylıq vizit proqnozu
+
+```{r pr3, include=TRUE, message=FALSE, warning=FALSE, echo=TRUE}
+
+# 1. Hər ayın vizit sayı: tam illər (2011-2016) və 2017-nin tam ayları (yanvar-aprel)
+ay_vizit = enc |> filter(DESCRIPTION != "Death Certification",
+                         year(DATE) >= 2011, DATE < as.Date("2017-05-01")) |>
+                  group_by(il = year(DATE), ay = month(DATE)) |>
+                  summarise(vizit_sayi = n_distinct(ID), .groups = "drop")
+
+# 2. Zaman sırası (ts): 2011-2016, frequency = 12, yəni hər ildə 12 ay
+vizit_ts = ts(ay_vizit$vizit_sayi[ay_vizit$il <= 2016], start = c(2011, 1), frequency = 12)
+
+# 3. Üç model sınayırıq, AIC-i ən kiçik olanı seçirik
+# order = (p, d, q): p - keçən ayların təsiri, d - fərq (keçən ayla), q - keçən ayın xətası
+# seasonal (0,1,1) period 12: keçən ilin eyni ayı ilə müqayisə
+m_a = arima(vizit_ts, order = c(0,0,0), seasonal = list(order = c(0,1,1), period = 12))
+m_b = arima(vizit_ts, order = c(1,0,0), seasonal = list(order = c(0,1,1), period = 12))
+m_c = arima(vizit_ts, order = c(0,1,1), seasonal = list(order = c(0,1,1), period = 12))
+data.frame(model = c("ARIMA(0,0,0)(0,1,1)", "ARIMA(1,0,0)(0,1,1)", "ARIMA(0,1,1)(0,1,1)"),
+           AIC = round(c(AIC(m_a), AIC(m_b), AIC(m_c)), 1))
+
+model_arima = m_c
+model_arima
+
+# 4. Yoxlama bütöv illə: model 2011-2015 ilə qurulur, 2016-nın 12 ayını proqnozlaşdırır
+model_arima_test = arima(window(vizit_ts, end = c(2015, 12)),
+                         order = c(0,1,1), seasonal = list(order = c(0,1,1), period = 12))
+yoxlama_2016 = data.frame(ay = 1:12,
+                          real = as.numeric(window(vizit_ts, start = c(2016, 1))),
+                          proqnoz = round(as.numeric(predict(model_arima_test, n.ahead = 12)$pred))) |>
+               mutate(xeta_faiz = round(abs(real - proqnoz) / real * 100, 2))
+yoxlama_2016
+round(mean(yoxlama_2016$xeta_faiz), 2)                  # orta xəta, %
+sum(yoxlama_2016$proqnoz); sum(yoxlama_2016$real)       # illik cəm: proqnoz və real
+
+# 5. Proqnoz: 2017 yanvar - 2018 dekabr (24 ay)
+gelecek_ay = data.frame(il = rep(2017:2018, each = 12), ay = rep(1:12, 2),
+                        vizit_sayi = round(as.numeric(predict(model_arima, n.ahead = 24)$pred)))
+
+# 6. 2017-nin real 4 ayı ilə yoxlama
+yoxlama_2017 = ay_vizit |> filter(il == 2017) |>
+               left_join(gelecek_ay |> rename(proqnoz = vizit_sayi), by = c("il", "ay")) |>
+               mutate(xeta_faiz = round(abs(vizit_sayi - proqnoz) / vizit_sayi * 100, 2))
+yoxlama_2017
+round(mean(yoxlama_2017$xeta_faiz), 2)
+
+# 7. İllik proqnoz
+gelecek_ay |> group_by(il) |> summarise(vizit_sayi = sum(vizit_sayi), .groups = "drop")
+
+# 8. Qrafik: real (2011-2016) + proqnoz (2017-2018)
+qrafik_ay = ay_vizit |> filter(il <= 2016) |> mutate(nov = "Real") |>
+            bind_rows(gelecek_ay |> mutate(nov = "Proqnoz")) |>
+            mutate(tarix = as.Date(paste(il, ay, 1, sep = "-")))
+
+ggplotly(ggplot(qrafik_ay, aes(tarix, vizit_sayi, color = nov)) +
+           geom_line() + geom_point(size = 1) +
+           expand_limits(y = 0) +
+           theme_minimal() +
+           labs(title = "Aylıq vizit sayı: real və ARIMA proqnozu",
+                x = "Ay", y = "Vizit sayı", color = ""))
+
+```
+
+> **Şərh:** pr1-dəki illik model cəmi 6 rəqəmə (6 il) əsaslanirdi. ARIMA isə 72 aylıq rəqəmlə işləyir və hər ayı keçən ilin eyni ayı ilə müqayisə edir. Üç model sinadiq və AIC-i ən kiçik olan ARIMA(0,1,1)(0,1,1)[12] modelini seçdik (AIC = 803,3). Modeli bütöv illə yoxladiq: 2011-2015 datasi ilə qurulan model 2016-nin 12 ayini orta hesabla 0,81% xəta ilə proqnoz etdi, ən böyük xəta iyulda olub (1,66%). İllik cəm üzrə proqnoz 178 689, real isə 179 126 vizitdir (fərq 437 vizit, 0,24%). Modeli 2017-nin real 4 ayi ilə də yoxladiq: yanvar-aprel üzrə orta xəta 0,44%-dir. Proqnoz: 2017-də 179 151, 2018-də 179 352 vizit. Model hər il fevrali ən aşaği ay kimi göstərir (təxmini 13 800), bu da ayin qisa olmasindandir. Nəticə pr1 ilə eynidir: xəstəxananin yükü sabitdir, ildə təxmini 179 min vizit. Amma ARIMA ay-ay proqnoz verir və bu, həkim və personal cədvəlini aylar üzrə planlaşdirmaq üçün faydalidir.
+
+## Fərziyyə 1: Qadinlar kişilərdən daha çox vizit edir
+
+**H0:** Qadinlarla kişilərin orta vizit sayi arasinda fərq yoxdur.
+**H1:** Qadinlarin orta vizit sayi kişilərdən fərqlidir.
+
+```{r f1, include=TRUE, message=FALSE, warning=FALSE, echo=TRUE}
+
+# Hamiləlik vizitləri çixarilir, yalniz tam illər
+f1 = enc |> filter(!is.na(GENDER),
+                   DESCRIPTION != "Death Certification",
+                   !grepl("Prenatal|Obstetric", DESCRIPTION),
+                   !grepl("regnan", REASONDESCRIPTION) | is.na(REASONDESCRIPTION),
+                   year(DATE) >= 2011, year(DATE) <= 2016) |>
+            group_by(PATIENT, GENDER) |>
+            summarise(vizit = n(), .groups = "drop")
+
+f1 |> group_by(GENDER) |>
+      summarise(pasiyent = n(), orta_vizit = round(mean(vizit), 2), median_vizit = median(vizit))
+
+t.test(vizit ~ GENDER, data = f1)
+```
+
+> **Şərh:** Hamiləlik vizitləri çixarildiqdan sonra 2011-2016-da qadinlar orta hesabla 9,88, kişilər isə 8,83 vizit edib (median 8 və 7). T-test p-value  0,05-dən çox kiçikdir, ona görə H0-dan imtina edirik: qadinlarla kişilərin vizit sayi arasinda statistik əhəmiyyətli fərq var. Qadinlar hamiləlikdən əlavə də xəstəxanaya daha çox gəlirlər. Real dünyada da qadinlar profilaktik müayinələrə daha çox gəlirlər.
+
+## Fərziyyə 2: Ağciyər xərçəngi şübhəsindən sonra kişilər daha çox ölür
+
+**H0:** Ağciyər xərçəngi şübhəsindən sonra ölüm faizi cinsdən asili deyil.
+**H1:** Ölüm faizi cinsdən asilidir.
+
+```{r f2, include=TRUE, message=FALSE, warning=FALSE, echo=TRUE}
+
+f2 = enc |> filter(REASONDESCRIPTION == "Suspected lung cancer (situation)", !is.na(GENDER)) |>
+            distinct(PATIENT, GENDER) |>
+            left_join(pat |> select(ID, DEATHDATE), by = c("PATIENT" = "ID")) |>
+            mutate(vefat = !is.na(DEATHDATE))
+
+f2 |> group_by(GENDER) |>
+      summarise(pasiyent = n(), vefat_sayi = sum(vefat), vefat_faiz = round(mean(vefat) * 100, 1))
+
+chisq.test(table(f2$GENDER, f2$vefat))
+```
+
+> **Şərh:** Ağciyər xərçəngi şübhəsi ilə gələn kişilərin 81,1%-i (412-dən 334), qadinlarin isə 79,8%-i (326-dan 260) vəfat edib. Chi-square p-value = 0,72, yəni 0,05-dən böyükdür, ona görə H0-dan imtina etmirik: cinslər arasinda ölüm faizində statistik əhəmiyyətli fərq tapilmadi. Bu xəstəlik hər iki cins üçün eyni dərəcədə ağirdir.
+
+
+## Fərziyyə 3: Təcili yardima gələnlər növbəti ildə daha çox ölür
+
+**H0:** 2015-də təcili yardima gəlmək 2016-da ölümlə əlaqəli deyil.
+**H1:** 2015-də təcili yardima gəlmək 2016-da ölümlə əlaqəlidir.
+
+```{r f3, include=TRUE, message=FALSE, warning=FALSE, echo=TRUE}
+
+# 2015-də vizit edən və 2016-ya sağ çatan pasiyentlər
+f3 = enc |> filter(year(DATE) == 2015, DESCRIPTION != "Death Certification") |>
+            group_by(PATIENT) |>
+            summarise(tecili = any(grepl("mergency", DESCRIPTION)), yas = max(visit_age), .groups = "drop") |>
+            left_join(pat |> select(ID, DEATHDATE), by = c("PATIENT" = "ID")) |>
+            filter(is.na(DEATHDATE) | DEATHDATE >= as.Date("2016-01-01")) |>
+            mutate(oldu = !is.na(DEATHDATE) & year(DEATHDATE) == 2016)
+
+f3 |> group_by(tecili) |>
+      summarise(pasiyent = n(), olen = sum(oldu), olum_faiz = round(mean(oldu) * 100, 2))
+
+chisq.test(table(f3$tecili, f3$oldu))
+
+# Yaş qruplarına görə
+f3 |> filter(!is.na(yas)) |>
+      mutate(yas_qrupu = case_when(yas < 18 ~ "1. 0-17",
+                                   yas < 45 ~ "2. 18-44",
+                                   yas < 65 ~ "3. 45-64",
+                                   TRUE ~ "4. 65+")) |>
+      group_by(yas_qrupu, tecili) |>
+      summarise(pasiyent = n(), olum_faiz = round(mean(oldu) * 100, 2), .groups = "drop")
+```
+
+> **Şərh:** Müqayisə üçün bütöv illər götürülüb, çünki 2017 natamamdir. 2015-də təcili yardima gələn pasiyentlərin 1,90%-i 2016-da vəfat edib (8 685-dən 165), gəlməyənlərdə isə 1,36% (74 352-dən 1 011).  p-value = 0,00007, yəni 0,05-dən kiçikdir, ona görə H0-dan imtina edirik: təcili yardim viziti ilə növbəti ildə ölüm arasinda statistik əhəmiyyətli əlaqə var. Təcili yardima gələnlərdə ölüm riski orta hesabla təxmini 1,4 dəfə yüksəkdir. Yaş qruplarına görə baxanda fərq əsasən 45-64 yaşda görünür: 3,79% və 1,33%, yəni təxmini 2,8 dəfə; 65+ yaşda isə fərq yoxdur (5,56% və 5,42%). Bu əlaqədir, səbəb deyil: təcili vizit ölümə səbəb olmur, sadəcə ağır vəziyyətin əlamətidir. Ona görə təcili yardima gələn, xüsusən 45-64 yaşli pasiyentlərə sonradan əlavə nəzarət lazimdir.
+
+## Fərziyyə 4: Piylənmə olanlarda diabet daha çox rast gəlinir
+
+**H0:** Diabet piylənmədən asili deyil.
+**H1:** Diabet piylənmədən asilidir.
+
+```{r f4, include=TRUE, message=FALSE, warning=FALSE, echo=TRUE}
+
+# Hər pasiyentin BMI və HbA1c birlikdə ölçülən son viziti (18+ yaş)
+f4 = olcme_wide |> filter(!is.na(bmi), !is.na(hba1c), hba1c > 0, visit_age >= 18) |>
+                   arrange(PATIENT, DATE) |>
+                   group_by(PATIENT) |>
+                   slice_tail(n = 1) |>
+                   ungroup() |>
+                   mutate(piylenme = ifelse(bmi >= 30, "Piylənmə var", "Piylənmə yox"),
+                          diabet = hba1c >= 6.5)
+
+f4 |> group_by(piylenme) |>
+      summarise(pasiyent = n(), diabet_sayi = sum(diabet), diabet_faiz = round(mean(diabet) * 100, 1))
+
+chisq.test(table(f4$piylenme, f4$diabet))
+```
+
+> **Şərh:** Hər pasiyentin BMI və HbA1c birlikdə ölçülən son viziti götürülüb (18+ yaş, mənfi HbA1c-lər çixarilib), cəmi 32 231 pasiyent. Piylənməsi olanlarin 12,2%-ində diabet var, piylənməsi olmayanlarda isə 6,3%, yəni təxmini 2 dəfə çox. Chi-square p-value < 0,05 (2,2e-16), ona görə H0-dan imtina edirik: diabet ilə piylənmə arasinda statistik əhəmiyyətli əlaqə var. Bu real tibbdə də məlumdur: artiq çəki 2-ci tip diabetin əsas risk faktorudur.
+
+## Fərziyyə 5: Hipertoniya olanlar ürək-damar xəstəliklərindən daha çox ölür
+
+**H0:** Ürək-damar səbəbli ölüm hipertoniyadan asili deyil.
+**H1:** Ürək-damar səbəbli ölüm hipertoniyadan asilidir.
+
+```{r f5, include=TRUE, message=FALSE, warning=FALSE, echo=TRUE}
+
+# Hər pasiyentin bütün vizitlərdəki orta təzyiqi (18+ yaş)
+f5 = olcme_wide |> filter(!is.na(systolic), visit_age >= 18) |>
+                   group_by(PATIENT) |>
+                   summarise(sistolik = mean(systolic), diastolik = mean(diastolic, na.rm = TRUE), .groups = "drop") |>
+                   mutate(hipertoniya = ifelse(sistolik >= 140 | diastolik >= 90, "Hipertoniya var", "Hipertoniya yox")) |>
+                   left_join(pat |> select(ID, DEATHDATE), by = c("PATIENT" = "ID")) |>
+                   left_join(olum_sebebi_1, by = "PATIENT") |>
+                   mutate(vefat = !is.na(DEATHDATE),
+                          kardio_olum = olum_sebebi %in% c("Myocardial Infarction", "Stroke", "Cardiac Arrest"))
+
+# 1. Bütün pasiyentlər: ürək-damar səbəbli ölüm faizi
+f5 |> group_by(hipertoniya) |>
+      summarise(pasiyent = n(), kardio_olum_sayi = sum(kardio_olum),
+                kardio_olum_faiz = round(mean(kardio_olum) * 100, 2), .groups = "drop")
+
+chisq.test(table(f5$hipertoniya, f5$kardio_olum))
+
+# 2. Ölüm səbəbi məlum olan vəfat edənlər: ölümlərin neçə faizi ürək-damar səbəblidir
+f5 |> filter(vefat, !is.na(olum_sebebi)) |>
+      group_by(hipertoniya) |>
+      summarise(olen = n(), kardio_faiz = round(mean(kardio_olum) * 100, 1), .groups = "drop")
+
+```
+
+> **Şərh:** Hər pasiyentin bütün vizitlərdəki orta təzyiqi hesablanib (18+ yaş): orta təzyiq 140/90 və yuxari olanlar hipertoniya qrupuna aid edilib. Hipertoniyasi olanlarin 1,46%-i ürək-damar xəstəliyindən (infarkt, insult, ürəyin dayanmasi) vəfat edib, olmayanlarda isə 0,89%, yəni təxmini 1,6 dəfə çox. Chi-square p-value < 0,05 (1,8e-13), ona görə H0-dan imtina edirik: hipertoniya ilə ürək-damar səbəbli ölüm arasinda statistik əhəmiyyətli əlaqə var. Ölüm səbəbi məlum olan vəfat edənlər arasinda fərq daha aydin görünür: hipertoniyasi olanlarda ölümlərin 38,1%-i ürək-damar səbəblidir, olmayanlarda isə 28,8%. Bu əlaqədir, səbəb deyil, amma real tibbə uyğundur: yüksək təzyiq infarkt və insultun əsas risk faktorudur.
+
+## Fərziyyə 6: Yaş qrupları arasında vizit sayı fərqlənir (ANOVA)
+
+**H0:** Bütün yaş qruplarında pasiyentlərin orta illik vizit sayı eynidir.
+**H1:** Ən azı bir yaş qrupunun orta vizit sayı digərlərindən fərqlidir.
+
+```{r f6, include=TRUE, message=FALSE, warning=FALSE, echo=TRUE}
+
+# 2016-da ən azı bir dəfə gələn pasiyentlər: hər pasiyent bir dəfə sayılır
+f6 = enc |> filter(DESCRIPTION != "Death Certification",
+                   year(DATE) == 2016,
+                   !is.na(visit_age_cat)) |>
+            group_by(PATIENT, visit_age_cat) |>
+            summarise(vizit = n_distinct(ID), .groups = "drop")
+
+f6_cedvel = f6 |> group_by(visit_age_cat) |>
+                  summarise(pasiyent = n(), orta_vizit = round(mean(vizit), 2),
+                            median_vizit = median(vizit), .groups = "drop")
+f6_cedvel
+
+# ANOVA: 2-dən çox qrupun ortasını eyni anda müqayisə edir
+model_anova = aov(vizit ~ visit_age_cat, data = f6)
+summary(model_anova)
+
+# TukeyHSD: hansı qruplar arasında fərq var (cüt-cüt müqayisə)
+TukeyHSD(model_anova)
+
+ggplotly(ggplot(f6_cedvel, aes(visit_age_cat, orta_vizit)) +
+           geom_col(fill = "steelblue") +
+           theme_minimal() +
+           labs(title = "2016: yaş qruplarına görə bir pasiyentin orta vizit sayı",
+                x = "Yaş qrupu", y = "Orta vizit sayı"))
+
+```
+
+> **Şərh:** T-test iki qrupu müqayisə edir, burada isə 5 yaş qrupu var, ona görə ANOVA istifadə etdik. 2016-da ən azı bir dəfə gələn 84 111 pasiyentin hər biri bir dəfə sayilib. Körpələr ildə orta hesabla 4,42 dəfə gəlir, uşaqlar 2,68, gənclər (18-39) 2,26, 40-64 yaş 1,75, 65+ isə 1,73 dəfə. F = 973,5, p < 2e-16, yəni 0,05-dən çox kiçikdir, ona görə H0-dan imtina edirik: yaş qrupları arasında orta vizit sayi fərqlidir. ANOVA yalniz "fərq var" deyir, amma hansi qruplar arasinda olduğunu göstərmir. Ona görə TukeyHSD ilə qruplari cüt-cüt müqayisə etdik: 10 cütdən 9-da fərq statistik əhəmiyyətlidir, yalniz 40-64 və 65+ yaş arasinda fərq yoxdur (p = 0,90). Nəticə: ən tez-tez gələnlər körpələrdir, yaş artdiqca vizit sayi azalir və 40 yaşdan sonra sabitləşir. Bu, vizitlər bölməsindəki nəticəni (körpələr ildə təxmini 4 dəfə gəlir) statistik olaraq təsdiqləyir.
+
+# Xülasə
+
+
+
+**Layihənin sualı:** Kim, nə vaxt və niyə xəstəxanaya gəlir?
+
+**Data.** Analiz 3 cədvəl üzrə aparılıb: patients (132 607 pasiyent), encounters (1,26 milyon vizit) və observations (ölçmələr). Real vizitlər yalniz 24.05.2010 - 24.05.2017 tarixləri arasindadir, ona görə illik müqayisə və proqnozlarda yalniz tam illər (2011-2016) istifadə olunub. Bütün vizit təhlillərində yaş vizit zamani hesablanib.
+
+**Kim gəlir?**
+
+- Pasiyentlərin çoxu 40-65 yaş arasindadir, qadin və kişi sayi təxmini bərabərdir.
+- Ən tez-tez gələnlər körpələrdir (ildə təxmini 4 dəfə), sonra uşaqlar (2,5 dəfə), böyüklər isə ildə təxmini 2 dəfə gəlir.
+- Qadinlar hamiləlik çixilsa belə kişilərdən daha çox vizit edir (F1).
+- Xəstəxananin ən "daimi" pasiyentləri ADHD-li gənclərdir: ən çox gələn 11 pasiyentdən 9-u.
+
+**Nə vaxt gəlir?**
+
+- İllik vizit sayi sabitdir, təxmini 179 min. Mövsümilik yoxdur, vizitlər həftənin bütün günlərinə bərabər bölünür.
+- Hamiləlik ən çox 25-26 yaşda olur (median 26).
+- Adi Alzheimer təxmini 81 yaşda, ailəvi (erkən) forma isə 20 il əvvəl, təxmini 61 yaşda başlayir.
+- Ağciyər xərçəngindən ölüm yalniz 45 yaşdan sonra başlayir və 51 yaşda pik edir.
+- Ölümdən əvvəlki son ildə pasiyentlər daha tez-tez gəlir (ildə 1,7-dən 2,9-a), təcili vizitlərin payi isə 2 dəfə artir (9,9%).
+
+**Niyə gəlir?**
+
+- Hər yaşin öz səbəbi var: körpələrdə qulaq iltihabi, uşaqlarda sinusit və ADHD, gənclərdə hamiləlik (51,6%), böyüklərdə tənəffüs yolu infeksiyalari, 65 yaşdan sonra Alzheimer.
+- Böyüklərin əsas problemi artiq çəki (median BMI 33,8) və yüksək təzyiqdir (hər 3 vizitdən birində).
+- Səbəbi məlum olan ölümlərin yaridan çoxu ağciyər xəstəlikləri ilə bağlidir (xroniki ağciyər xəstəliyi 28,8%, ağciyər xərçəngi 26,7%), üçüncü yerdə infarktdir (20,4%).
+- Ağciyər xərçəngi şübhəsi ilə təcili yardima gələnlərin 80%-i vəfat edir (2010-2012-də gələnlərin 97-100%-i), median 9,4 ay ərzində, yəni xəstəlik çox gec aşkarlanir.
+
+**Anomaliyalar.** Datada süni (sintetik) məlumatin izləri var:
+
+- vizitlər həftəsonu da iş günləri qədərdir;
+- təzyiq dəyərləri düz xətt kimi paylanib və 100/70-dən aşaği təzyiq yoxdur;
+- HbA1c mənfi ola bilir;
+- orta yaşda piylənmə 96%-dir;
+- 45-50 yaşda hamiləlik qeyri-real çoxdur;
+- infarktda cins fərqi şişirdilib;
+- ölümlərin 57,8%-nin səbəbi heç bir cədvəldə yoxdur;
+- ölümdən sonra real vizitlər var.
+
+Buna görə nəticələr real xəstəxana üçün yox, analiz metodunun nümayişi üçündür.
+
+**Proqnoz.**
+
+- Vizit sayi modeli zəifdir (R^2 = 0,26, p = 0,306): vizitlər artmir, 2017-2019-da da təxmini 179 min vizit gözlənilir.
+- Ölüm sayi modeli isə çox güclüdür (R^2 = 0,97, p = 0,0003): ölüm sayi hər il təxmini 31 artir və 2017-də 1280, 2018-də 1311, 2019-da 1343 ölüm gözlənilir.
+- ARIMA modeli aylıq vizitləri proqnozlaşdirir: 2016-nin 12 ayini orta hesabla 0,81% xəta ilə proqnoz etdi, 2017-2018 üçün də ildə təxmini 179 min vizit göstərir.
+- Hər üç model bütöv il (2016) üzərində yoxlanilib və xəta 1%-dən azdir.
+- Yəni xəstəxanaya gələnlərin sayi dəyişmir, amma pasiyentlər yaşlanir və ölüm sayi artir.
+
+**Fərziyyələr.**
+
+- F1: qadinlar kişilərdən çox vizit edir. H0-dan imtina edirik.
+- F2: ağciyər xərçəngindən sonra ölüm faizi cinsdən asili deyil. H0-dan imtina etmirik.
+- F3: təcili yardima gələnlərin növbəti ildə ölüm riski 1,4 dəfə yüksəkdir (45-64 yaşda 2,8 dəfə, 65+ yaşda fərq yoxdur). H0-dan imtina edirik.
+- F4: piylənmə olanlarda diabet 2 dəfə çoxdur. H0-dan imtina edirik.
+- F5: hipertoniya olanlar ürək-damar xəstəliklərindən 1,6 dəfə çox vəfat edir. H0-dan imtina edirik.
+- F6 (ANOVA): yaş qrupları arasinda orta vizit sayi fərqlidir: körpələr ildə 4,4 dəfə, 40 yaşdan böyüklər isə 1,7 dəfə gəlir. H0-dan imtina edirik.
+
+**Xəstəxana üçün tövsiyələr.**
+
+1. 45 yaşdan sonra ağciyər xərçəngi üçün erkən müayinə (skrininq), çünki xəstəlik çox gec, təcili vəziyyətdə aşkarlanir.
+2. Təcili yardima gələn pasiyentlərə sonradan əlavə nəzarət, çünki onlarin növbəti ildə ölüm riski yüksəkdir, ölümdən əvvəlki ildə isə təcili vizitlər 2 dəfə artir.
+3. 30-45 yaşda çəki nəzarəti proqramlari, çünki piylənmə məhz bu yaşda sürətlə artir və diabet riskini 2 dəfə qaldirir.
+4. Ailəsində Alzheimer olanlar üçün 45-50 yaşdan müayinə, Alzheimer xəstələrinə isə pnevmoniyaya qarşi peyvənd.
+5. Vizit sayi sabit olduğu üçün xəstəxanaya yeni yer lazim deyil, amma yaşlilara qulluq və palliativ yardim xidmətləri gücləndirilməlidir.
